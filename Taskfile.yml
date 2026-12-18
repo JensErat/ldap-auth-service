@@ -1,5 +1,10 @@
 version: '3'
 
+includes:
+  deploy:
+    taskfile: ./deploy/Taskfile.yml
+    flatten: true
+
 vars:
   BINARY: ldap-auth-service
   IMAGE: ghcr.io/jenserat/ldap-auth-service
@@ -11,6 +16,7 @@ vars:
     -s -w
     -X github.com/JensErat/ldap-auth-service/internal/version.Version={{.VERSION}}
     -X github.com/JensErat/ldap-auth-service/internal/version.Revision={{.REVISION}}
+  # renovate: datasource=github-releases depName=golangci/golangci-lint
   GOLANGCI_LINT_VERSION: v2.16.0
 
 tasks:

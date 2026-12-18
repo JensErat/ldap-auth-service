@@ -1,0 +1,145 @@
+# Default values for ldap-auth-service.
+
+replicaCount: 2
+
+image:
+  repository: ghcr.io/jenserat/ldap-auth-service
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# Non-secret application configuration. Rendered into a ConfigMap and injected
+# with envFrom; keys are environment variables (see docs/spec.md section 6).
+# Secrets (LDAP_BIND_PASSWORD) are never placed here.
+config:
+  LISTEN_ADDR: ":8080"
+  METRICS_ADDR: ":9090"
+  AUTH_REALM: "Restricted"
+  LOG_LEVEL: "info"
+  LOG_FORMAT: "json"
+  TRUSTED_PROXIES: ""
+  RATE_LIMIT_RPS: "0"
+  RATE_LIMIT_BURST: "0"
+  # Required: ldap:// or ldaps:// URL of the directory.
+  LDAP_URL: ""
+  LDAP_STARTTLS: "false"
+  LDAP_ALLOW_PLAINTEXT: "false"
+  LDAP_CA_FILE: ""
+  LDAP_INSECURE_SKIP_VERIFY: "false"
+  LDAP_BIND_DN: ""
+  # Required: base DN searched for users.
+  LDAP_BASE_DN: ""
+  LDAP_USER_FILTER: "({username_attribute}={username})"
+  LDAP_USERNAME_ATTRIBUTE: "uid"
+  LDAP_FULLNAME_ATTRIBUTE: "cn"
+  LDAP_AUTHORIZATION_FILTER: ""
+  LDAP_REFERRALS: "false"
+  LDAP_DIAL_TIMEOUT: "5s"
+  LDAP_REQUEST_TIMEOUT: "10s"
+  LDAP_POOL_SIZE: "5"
+  LDAP_POOL_IDLE_TIMEOUT: "60s"
+  SHUTDOWN_TIMEOUT: "10s"
+
+# LDAP bind password handling.
+# - existingSecret: name of a Secret that already contains the key
+#   `ldapBindPassword` (for example managed by External Secrets or
+#   Sealed Secrets). When set, no Secret is created by the chart.
+# - ldapBindPassword: value used to create the chart's own Secret when
+#   existingSecret is empty.
+# For LDAP_BIND_PASSWORD_FILE, mount the file with extraVolumes and set the
+# variable through extraEnv instead.
+existingSecret: ""
+ldapBindPassword: ""
+
+# Additional environment entries and volumes for advanced setups.
+extraEnv: []
+extraEnvFrom: []
+extraVolumes: []
+extraVolumeMounts: []
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+metrics:
+  enabled: true
+  port: 9090
+  annotations: {}
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+networkPolicy:
+  enabled: true
+  # Namespace selectors allowed to reach the auth and metrics ports.
+  traefikNamespaceSelector:
+    kubernetes.io/metadata.name: traefik
+  monitoringNamespaceSelector:
+    kubernetes.io/metadata.name: monitoring
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+terminationGracePeriodSeconds: 30
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""

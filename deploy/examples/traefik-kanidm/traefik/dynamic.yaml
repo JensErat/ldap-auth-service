@@ -1,0 +1,33 @@
+http:
+  middlewares:
+    # Ask ldap-auth-service for a decision. Only Authorization is forwarded
+    # to the auth service; the identity headers are copied back on success.
+    ldap-auth:
+      forwardAuth:
+        address: http://ldap-auth-service:8080/auth
+        authRequestHeaders:
+          - Authorization
+        authResponseHeaders:
+          - X-Auth-User
+          - X-Auth-Name
+
+    # Basic credentials are only meant for the auth service. Remove the
+    # header before the request reaches the backend.
+    strip-authorization:
+      headers:
+        customRequestHeaders:
+          Authorization: ""
+
+    # Chain order matters: authenticate first, then strip.
+    auth-chain:
+      chain:
+        middlewares:
+          - ldap-auth
+          - strip-authorization
+
+    # Example edge protection; add it to the chain in front of ldap-auth if
+    # you want to shed load before LDAP work happens.
+    rate-limit:
+      rateLimit:
+        average: 20
+        burst: 40

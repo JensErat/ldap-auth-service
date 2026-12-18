@@ -1,0 +1,60 @@
+name: Helm
+
+on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "renovate.json"
+      - ".github/workflows/helm.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "deploy/**"
+      - "renovate.json"
+      - ".github/workflows/helm.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  helm-lint:
+    name: Helm lint and template
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+      - name: Install kubeconform
+        run: |
+          curl -fsSL \
+            https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar -xz kubeconform
+          sudo mv kubeconform /usr/local/bin/kubeconform
+      - name: Lint
+        run: >-
+          helm lint deploy/helm/ldap-auth-service
+          --set config.LDAP_URL=ldaps://ldap.example.com:636
+          --set config.LDAP_BASE_DN=dc=example,dc=com
+      - name: Template and validate
+        run: |
+          helm template ldap-auth deploy/helm/ldap-auth-service \
+            --set config.LDAP_URL=ldaps://ldap.example.com:636 \
+            --set config.LDAP_BASE_DN=dc=example,dc=com \
+            | kubeconform -strict -summary
+
+  renovate-config-validator:
+    name: Validate Renovate config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate renovate.json
+        run: npx --yes --package renovate -- renovate-config-validator renovate.json
