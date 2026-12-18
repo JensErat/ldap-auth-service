@@ -1,10 +1,11 @@
 # ldap-auth-service
 
-Minimal LDAP authentication service for forward auth (for example Traefik's
-`forwardAuth`), written in Go.
+Minimal LDAP authentication service for forward auth - the reverse proxy asks
+this service whether each request may proceed before forwarding it to the
+application (for example Traefik's `forwardAuth`). Written in Go.
 
 It authenticates HTTP Basic credentials against an LDAP directory and answers
-the reverse proxy with `200`, `401`, `403` or `503`. It is stateless: no
+the reverse proxy with `200`, `401`, `403`, `503` or `500`. It is stateless: no
 sessions, no cookies, no credential storage.
 
 ## Key properties
@@ -12,7 +13,8 @@ sessions, no cookies, no credential storage.
 - **Basic-only forward auth.** The service reads only the `Authorization`
   header and never request-controlled configuration. It answers the
   forward-auth decision: `200` allow, `401` bad or invalid credentials, `403`
-  authenticated but not authorized, `503` directory unavailable.
+  authenticated but not authorized, `503` directory unavailable, `500`
+  internal error.
 - **Stateless.** No sessions, cookies, or authentication cache. Every request
   is checked against the directory; the search-connection pool absorbs the
   connection cost.

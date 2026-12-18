@@ -199,9 +199,9 @@ release pipeline, signing and registry details.
 cmd/ldap-auth-service/    main, serve/check-config/healthcheck/version
 internal/config/          environment parsing and validation
 internal/ldap/            authenticator, go-ldap client, search pool
-internal/httpapi/         /auth handler, probes, middleware, server
+internal/httpapi/         /auth handler, probes, middleware, server, header safety
 internal/metrics/         Prometheus collectors
-internal/logging/         slog setup, redaction, header safety
+internal/logging/         slog setup
 internal/version/         build info
 test/integration/         containerized E2E (build tag integration)
 test/ldap/                test-only OpenLDAP image, LDIF and TLS fixtures
