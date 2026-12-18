@@ -1,0 +1,83 @@
+version: '3'
+
+vars:
+  BINARY: ldap-auth-service
+  IMAGE: ghcr.io/jenserat/ldap-auth-service
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+  REVISION:
+    sh: git rev-parse --short HEAD 2>/dev/null || echo unknown
+  LDFLAGS: >-
+    -s -w
+    -X github.com/JensErat/ldap-auth-service/internal/version.Version={{.VERSION}}
+    -X github.com/JensErat/ldap-auth-service/internal/version.Revision={{.REVISION}}
+  GOLANGCI_LINT_VERSION: v2.16.0
+
+tasks:
+  default:
+    desc: Run the full local CI suite
+    cmds:
+      - task: ci
+
+  fmt:
+    desc: Format Go sources
+    cmds:
+      - gofmt -w .
+
+  fmt:check:
+    desc: Verify Go sources are formatted
+    cmds:
+      - test -z "$(gofmt -l .)"
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: Run golangci-lint
+    deps: [tools]
+    cmds:
+      - ./.bin/golangci-lint run
+
+  test:
+    desc: Run unit tests
+    cmds:
+      - go test ./...
+
+  test:race:
+    desc: Run unit tests with the race detector
+    cmds:
+      - go test -race ./...
+
+  cover:
+    desc: Run tests with coverage
+    cmds:
+      - go test -coverprofile=coverage.out ./...
+      - go tool cover -func=coverage.out
+
+  build:
+    desc: Build the binary
+    cmds:
+      - mkdir -p bin
+      - CGO_ENABLED=0 go build -trimpath -ldflags "{{.LDFLAGS}}" -o bin/{{.BINARY}} ./cmd/ldap-auth-service
+
+  run:
+    desc: Run the service locally
+    cmds:
+      - go run ./cmd/ldap-auth-service serve
+
+  tools:
+    desc: Install local development tools
+    cmds:
+      - mkdir -p .bin
+      - GOBIN="$PWD/.bin" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}}
+
+  ci:
+    desc: Run everything CI runs
+    deps: [fmt:check, vet, lint, test:race, build]
+
+  clean:
+    desc: Remove build artifacts
+    cmds:
+      - rm -rf bin coverage.out
