@@ -70,19 +70,6 @@ tasks:
         helm template {{.HELM_RELEASE}} {{.HELM_CHART}} {{.HELM_SET}} {{.CLI_ARGS}}
         | kubeconform -strict -summary
 
-  helm:package:
-    desc: Package the Helm chart into dist/
-    cmds:
-      - rm -rf dist
-      - mkdir -p dist
-      - helm package {{.HELM_CHART}} --destination dist
-
-  helm:push:
-    desc: Push the packaged chart to the OCI registry (only after the LDAP client track is merged and a usable image is published)
-    deps: [helm:package]
-    cmds:
-      - helm push dist/{{.HELM_CHART | base}}*.tgz {{.HELM_REGISTRY}}
-
   release:image:
     desc: Build and push the release image (DRY_RUN=true builds locally instead)
     cmds:
@@ -110,6 +97,7 @@ tasks:
           # shellcheck disable=SC2086
           docker buildx build --push \
             --platform linux/amd64,linux/arm64 \
+            --provenance=mode=max \
             --build-arg VERSION="${version}" \
             --build-arg REVISION="${revision}" \
             --metadata-file {{.DIST_DIR}}/image-metadata.json \
@@ -120,7 +108,8 @@ tasks:
     desc: Package and push the Helm chart (DRY_RUN=true packages only)
     set: [pipefail]
     cmds:
-      - rm -rf {{.DIST_DIR}}
+      # Only chart artifacts, so image-metadata.json and the SBOM survive.
+      - rm -f {{.DIST_DIR}}/{{.HELM_CHART_NAME}}-*.tgz {{.DIST_DIR}}/helm-push.log
       - mkdir -p {{.DIST_DIR}}
       - |
         version="${RELEASE_VERSION:-{{.RELEASE_VERSION}}}"

@@ -2,6 +2,9 @@ name: Kind E2E
 
 on:
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   workflow_dispatch:
 
 permissions:
@@ -15,7 +18,7 @@ env:
   IMAGE: ghcr.io/jenserat/ldap-auth-service
   KIND_CLUSTER: e2e
   LDAP_NAMESPACE: auth
-  # Pinned deliberately; Renovate does not manage values embedded in shell steps.
+  # renovate: datasource=helm depName=traefik/traefik
   TRAEFIK_CHART_VERSION: "43.3.1"
 
 jobs:
@@ -189,6 +192,8 @@ jobs:
           spec:
             forwardAuth:
               address: http://ldap-auth-service.auth.svc.cluster.local:8080/auth
+              authRequestHeaders:
+                - Authorization
               authResponseHeaders:
                 - X-Auth-User
                 - X-Auth-Name
@@ -241,9 +246,11 @@ jobs:
           echo "wrong password -> ${code}"
           test "${code}" = "401"
 
-          body=$(curl -s -u alice:alicepassword "${base}/")
-          echo "${body}"
-          echo "${body}" | grep -q 'X-Auth-User: alice'
+          code=$(curl -s -o /tmp/body -w '%{http_code}' -u alice:alicepassword "${base}/")
+          echo "valid credentials -> ${code}"
+          test "${code}" = "200"
+          cat /tmp/body
+          grep -q 'X-Auth-User: alice' /tmp/body
 
       - name: Diagnostics
         if: failure()

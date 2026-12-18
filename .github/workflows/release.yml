@@ -15,6 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Keep IMAGE in sync with DEPLOY_IMAGE in deploy/Taskfile.yml.
   IMAGE: ghcr.io/jenserat/ldap-auth-service
   CHART_REGISTRY: oci://ghcr.io/jenserat/charts
   CHART_NAME: ldap-auth-service
@@ -48,14 +49,44 @@ jobs:
           version: v0.77.0
 
       # Builds the image for the runner platform with --load, then fails the
-      # job on HIGH/CRITICAL vulnerabilities that have a fix (same policy as
-      # the image scan in ci.yml). Nothing is pushed here.
+      # job on HIGH/CRITICAL vulnerabilities that have a fix (spec §11 Trivy
+      # policy). Nothing is pushed here.
       - name: Build and scan
         run: task release:scan
 
+  # Production-parity gate: the Kanidm tier must pass before anything is
+  # published.
+  kanidm:
+    name: Kanidm compatibility gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Task
+        uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Vet Kanidm-tagged code
+        run: go vet -tags "integration integration_kanidm" ./...
+
+      - name: Run Kanidm compatibility tests
+        run: task test:integration:kanidm
+
   release:
     name: Publish image, chart and release
-    needs: scan
+    needs: [scan, kanidm]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -68,12 +99,6 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: true
 
       - name: Set up Task
         uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2
@@ -96,9 +121,39 @@ jobs:
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # renovate: datasource=github-releases depName=sigstore/cosign
+          cosign-release: "v3.1.7"
+
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          # renovate: datasource=github-releases depName=aquasecurity/trivy
+          version: v0.77.0
 
       - name: Resolve version
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+        run: |
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      # M3: a tag is immutable; never move an already published tag.
+      - name: "Preflight: refuse to move published tags"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "release ${GITHUB_REF_NAME} already exists; refusing to re-release" >&2
+            exit 1
+          fi
+          if docker buildx imagetools inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1; then
+            echo "image ${IMAGE}:${VERSION} already exists; refusing to move the tag" >&2
+            exit 1
+          fi
+          if docker buildx imagetools inspect "ghcr.io/jenserat/charts/${CHART_NAME}:${VERSION}" >/dev/null 2>&1; then
+            echo "chart ${CHART_NAME}:${VERSION} already exists; refusing to move the tag" >&2
+            exit 1
+          fi
 
       - name: Build and push image
         id: image
@@ -109,6 +164,21 @@ jobs:
           digest=$(jq -r '.["containerimage.digest"]' dist/image-metadata.json)
           test -n "${digest}" -a "${digest}" != "null"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # M4: the pre-push scan covered a local amd64 build; scan the manifests
+      # that were actually published, including arm64.
+      - name: Scan the published manifests
+        run: |
+          set -eu
+          for platform in linux/amd64 linux/arm64; do
+            echo "scanning ${platform}"
+            trivy image \
+              --platform "${platform}" \
+              --severity HIGH,CRITICAL \
+              --ignore-unfixed \
+              --exit-code 1 \
+              "${IMAGE}@${{ steps.image.outputs.digest }}"
+          done
 
       - name: Package and push chart
         id: chart
@@ -127,7 +197,7 @@ jobs:
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
       - name: Generate SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
           image: ${{ env.IMAGE }}@${{ steps.image.outputs.digest }}
           format: spdx-json

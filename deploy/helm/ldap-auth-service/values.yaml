@@ -6,6 +6,9 @@ image:
   repository: ghcr.io/jenserat/ldap-auth-service
   # Overrides the image tag whose default is the chart appVersion.
   tag: ""
+  # Optional immutable digest (for example sha256:...). Takes precedence over
+  # the tag when set.
+  digest: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []

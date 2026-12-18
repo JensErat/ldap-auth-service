@@ -9,9 +9,10 @@ tasks.
 The release pipeline is in place: pushing a `v*` tag builds and pushes the
 multi-arch image, signs it, packages and pushes the chart, and creates a GitHub
 release. No image or chart has been published yet; the first release is cut by
-pushing the first tag. Cut a release only after the release gate
-(`task test:integration`, `task test:integration:kanidm`, `task helm:e2e`) has
-passed on the commit being tagged.
+pushing the first tag. Cut a release only after the release gates have passed
+on the commit being tagged: the `Integration` workflow (including its
+`kanidm` job) and the `Kind E2E` workflow. The release workflow runs the
+Kanidm tier itself before publishing.
 
 ## Release process
 
@@ -35,14 +36,15 @@ git push origin v0.1.0
      stripped).
    - The manifest-list digest is read from the buildx metadata file
      (`dist/image-metadata.json`).
-   - `task release:chart` clears `dist/`, packages the chart with
-     `--version`/`--app-version` set to the tag version, and pushes it to
+   - `task release:chart` removes only chart artifacts from `dist/`,
+     packages the chart with `--version`/`--app-version` set to the tag
+     version, and pushes it to
      `oci://ghcr.io/jenserat/charts`. The chart digest is parsed from the
      `helm push` output (tee'd to `dist/helm-push.log`, falling back to
      `docker buildx imagetools inspect`).
    - Syft generates an SPDX SBOM of the image; it is attested to the image
      with `actions/attest` (pushed to the registry) and attached to the GitHub
-     release.
+     release. The index also carries buildx provenance at `mode=max`.
    - cosign signs both digests keyless (Fulcio/Rekor via GitHub OIDC).
    - `gh release create` publishes generated notes with the chart `.tgz` and
      the SBOM attached. Pre-release tags (any version containing `-`, e.g.
@@ -62,9 +64,11 @@ Repository-side requirements: Actions must be allowed to create GitHub
 releases and write packages (the workflow declares the permissions itself, so
 the repository default can stay read-only); the `ghcr.io/jenserat/*` packages
 must grant the repository write access (automatic for the first push with
-`GITHUB_TOKEN` when the package does not exist yet). Optionally protect tags
-`v*` and add a `release` environment with required reviewers. Keyless signing
-needs no `COSIGN_KEY`/`COSIGN_PASSWORD`.
+`GITHUB_TOKEN` when the package does not exist yet). Tags `v*` must be
+protected: the release workflow refuses to move a published tag, and tag
+protection enforces the same rule in Git. A `release` environment with
+required reviewers is recommended. Keyless signing needs no
+`COSIGN_KEY`/`COSIGN_PASSWORD`.
 
 ### Dry run and scan locally
 
@@ -146,6 +150,25 @@ cosign verify \
   ghcr.io/jenserat/charts/ldap-auth-service@sha256:<digest>
 ```
 
+Digests come from the registry, not from `helm show` or the release assets:
+
+```sh
+docker buildx imagetools inspect ghcr.io/jenserat/ldap-auth-service:0.1.0
+docker buildx imagetools inspect ghcr.io/jenserat/charts/ldap-auth-service:0.1.0
+```
+
+### Rollback
+
+- Quick revert: `helm rollback ldap-auth <revision>` (`helm history ldap-auth`
+  lists revisions).
+- Permanent pin: install an exact chart version and image digest with
+  `--set image.digest=sha256:<digest>` (takes precedence over `image.tag`).
+- A bad release is never repaired by moving the tag: the release workflow
+  refuses to reuse an existing tag. Revert the change and cut a new patch
+  release.
+- Check what is running:
+  `kubectl -n auth get deploy ldap-auth-service -o jsonpath='{.spec.template.spec.containers[0].image}'`.
+
 Required settings (no chart defaults):
 
 - `config.LDAP_URL` - `ldap://` or `ldaps://` URL of the directory.
@@ -209,9 +232,10 @@ config:
 existingSecret: ldap-auth-service-bind
 ```
 
-## Kind E2E
+## Helm E2E (kind)
 
-`.github/workflows/kind-e2e.yml` (pull requests and manual dispatch) runs the
+`.github/workflows/helm-e2e.yml` (pull requests touching non-docs files, and
+manual dispatch) runs the
 full forward-auth path on a kind cluster:
 
 1. Builds the service image and the OpenLDAP fixture from `test/ldap/`, loads
@@ -247,8 +271,6 @@ task deploy:image
 task deploy:image:push
 task helm:lint
 task helm:template
-task helm:package
-task helm:push
 task release:image
 task release:chart
 task release:scan
