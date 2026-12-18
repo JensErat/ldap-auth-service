@@ -14,6 +14,22 @@ vars:
   HELM_CHART_NAME: ldap-auth-service
   HELM_RELEASE: ldap-auth
   HELM_REGISTRY: oci://ghcr.io/jenserat/charts
+
+  # Release inputs. The version comes from the nearest git tag with the
+  # leading "v" stripped; without a tag (local dry runs) it falls back to a
+  # SemVer pre-release so Helm still accepts it. The task commands read
+  # ${RELEASE_VERSION}/${DRY_RUN} first, so environment overrides work even
+  # though go-task does not apply CLI vars to flattened includes, e.g.
+  # `RELEASE_VERSION=1.2.3 DRY_RUN=true task release:image`.
+  RELEASE_VERSION:
+    sh: tag=$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0-dev); echo "${tag#v}"
+  RELEASE_REVISION:
+    sh: git rev-parse --short HEAD 2>/dev/null || echo unknown
+  DIST_DIR: dist
+  # DRY_RUN=true builds the image with --load for the local platform and only
+  # packages the chart. `release:dry-run` sets it for both.
+  DRY_RUN: "false"
+
   # Dummy values so lint/template work without a real directory. The comma in
   # the base DN is escaped for Helm (--set splits on unescaped commas); the
   # single quotes keep the shell from eating the backslash.
@@ -54,15 +70,85 @@ tasks:
         helm template {{.HELM_RELEASE}} {{.HELM_CHART}} {{.HELM_SET}} {{.CLI_ARGS}}
         | kubeconform -strict -summary
 
-  helm:package:
-    desc: Package the Helm chart into dist/
+  release:image:
+    desc: Build and push the release image (DRY_RUN=true builds locally instead)
     cmds:
-      - rm -rf dist
-      - mkdir -p dist
-      - helm package {{.HELM_CHART}} --destination dist
+      - |
+        set -eu
+        version="${RELEASE_VERSION:-{{.RELEASE_VERSION}}}"
+        revision="${RELEASE_REVISION:-{{.RELEASE_REVISION}}}"
+        dry_run="${DRY_RUN:-{{.DRY_RUN}}}"
+        mkdir -p {{.DIST_DIR}}
+        tags="-t {{.DEPLOY_IMAGE}}:${version}"
+        case "${version}" in
+          *-*) echo "prerelease ${version}: not tagging :latest" ;;
+          *)   tags="${tags} -t {{.DEPLOY_IMAGE}}:latest" ;;
+        esac
+        # The OCI labels (title, description, source, url, licenses, version,
+        # revision) are set in the Dockerfile and fed by VERSION/REVISION.
+        if [ "${dry_run}" = "true" ]; then
+          echo "DRY_RUN: building {{.DEPLOY_IMAGE}}:${version} for the local platform"
+          # shellcheck disable=SC2086 # word splitting of the tag list is intended
+          docker buildx build --load \
+            --build-arg VERSION="${version}" \
+            --build-arg REVISION="${revision}" \
+            ${tags} .
+        else
+          # shellcheck disable=SC2086
+          docker buildx build --push \
+            --platform linux/amd64,linux/arm64 \
+            --provenance=mode=max \
+            --build-arg VERSION="${version}" \
+            --build-arg REVISION="${revision}" \
+            --metadata-file {{.DIST_DIR}}/image-metadata.json \
+            ${tags} .
+        fi
 
-  helm:push:
-    desc: Push the packaged chart to the OCI registry (only after the LDAP client track is merged and a usable image is published)
-    deps: [helm:package]
+  release:chart:
+    desc: Package and push the Helm chart (DRY_RUN=true packages only)
+    set: [pipefail]
     cmds:
-      - helm push dist/{{.HELM_CHART | base}}*.tgz {{.HELM_REGISTRY}}
+      # Only chart artifacts, so image-metadata.json and the SBOM survive.
+      - rm -f {{.DIST_DIR}}/{{.HELM_CHART_NAME}}-*.tgz {{.DIST_DIR}}/helm-push.log
+      - mkdir -p {{.DIST_DIR}}
+      - |
+        version="${RELEASE_VERSION:-{{.RELEASE_VERSION}}}"
+        helm package {{.HELM_CHART}} \
+          --version "${version}" \
+          --app-version "${version}" \
+          --destination {{.DIST_DIR}}
+      - |
+        dry_run="${DRY_RUN:-{{.DRY_RUN}}}"
+        chart="{{.DIST_DIR}}/{{.HELM_CHART_NAME}}-${RELEASE_VERSION:-{{.RELEASE_VERSION}}}.tgz"
+        if [ "${dry_run}" = "true" ]; then
+          echo "DRY_RUN: packaged ${chart}"
+        else
+          # The push output carries the manifest digest used for cosign.
+          helm push "${chart}" {{.HELM_REGISTRY}} 2>&1 | tee {{.DIST_DIR}}/helm-push.log
+        fi
+
+  release:scan:
+    desc: Build the release image locally and scan it with Trivy (HIGH/CRITICAL, fixed only)
+    cmds:
+      - task: release:image
+        vars: {DRY_RUN: "true"}
+      - |
+        version="${RELEASE_VERSION:-{{.RELEASE_VERSION}}}"
+        trivy image \
+          --severity HIGH,CRITICAL \
+          --ignore-unfixed \
+          --exit-code 1 \
+          "{{.DEPLOY_IMAGE}}:${version}"
+
+  release:dry-run:
+    desc: Build the image locally and package the chart without pushing
+    cmds:
+      - task: release:image
+        vars: {DRY_RUN: "true"}
+      - task: release:chart
+        vars: {DRY_RUN: "true"}
+      - |
+        version="${RELEASE_VERSION:-{{.RELEASE_VERSION}}}"
+        echo "image: {{.DEPLOY_IMAGE}}:${version} (local only)"
+        echo "chart: {{.HELM_REGISTRY}}/{{.HELM_CHART_NAME}}:${version}"
+        echo "package: {{.DIST_DIR}}/{{.HELM_CHART_NAME}}-${version}.tgz"

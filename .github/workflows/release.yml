@@ -1,0 +1,237 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# Top-level is read-only; each job opts in to exactly what it needs.
+permissions:
+  contents: read
+
+# A tag is immutable and a release must never be cancelled halfway through.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Keep IMAGE in sync with DEPLOY_IMAGE in deploy/Taskfile.yml.
+  IMAGE: ghcr.io/jenserat/ldap-auth-service
+  CHART_REGISTRY: oci://ghcr.io/jenserat/charts
+  CHART_NAME: ldap-auth-service
+
+jobs:
+  scan:
+    name: Scan image before publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Task
+        uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          # renovate: datasource=github-releases depName=aquasecurity/trivy
+          version: v0.77.0
+
+      # Builds the image for the runner platform with --load, then fails the
+      # job on HIGH/CRITICAL vulnerabilities that have a fix (spec §11 Trivy
+      # policy). Nothing is pushed here.
+      - name: Build and scan
+        run: task release:scan
+
+  # Production-parity gate: the Kanidm tier must pass before anything is
+  # published.
+  kanidm:
+    name: Kanidm compatibility gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Task
+        uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Vet Kanidm-tagged code
+        run: go vet -tags "integration integration_kanidm" ./...
+
+      - name: Run Kanidm compatibility tests
+        run: task test:integration:kanidm
+
+  release:
+    name: Publish image, chart and release
+    needs: [scan, kanidm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # GitHub release
+      packages: write # push image/chart, attestation
+      id-token: write # cosign keyless + attestation
+      attestations: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Task
+        uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # renovate: datasource=github-releases depName=sigstore/cosign
+          cosign-release: "v3.1.7"
+
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          # renovate: datasource=github-releases depName=aquasecurity/trivy
+          version: v0.77.0
+
+      - name: Resolve version
+        run: |
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      # M3: a tag is immutable; never move an already published tag.
+      - name: "Preflight: refuse to move published tags"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "release ${GITHUB_REF_NAME} already exists; refusing to re-release" >&2
+            exit 1
+          fi
+          if docker buildx imagetools inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1; then
+            echo "image ${IMAGE}:${VERSION} already exists; refusing to move the tag" >&2
+            exit 1
+          fi
+          if docker buildx imagetools inspect "ghcr.io/jenserat/charts/${CHART_NAME}:${VERSION}" >/dev/null 2>&1; then
+            echo "chart ${CHART_NAME}:${VERSION} already exists; refusing to move the tag" >&2
+            exit 1
+          fi
+
+      - name: Build and push image
+        id: image
+        run: |
+          task release:image
+          # buildx --metadata-file records the manifest-list digest of the
+          # multi-arch push, so no separate registry round-trip is needed.
+          digest=$(jq -r '.["containerimage.digest"]' dist/image-metadata.json)
+          test -n "${digest}" -a "${digest}" != "null"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # M4: the pre-push scan covered a local amd64 build; scan the manifests
+      # that were actually published, including arm64.
+      - name: Scan the published manifests
+        run: |
+          set -eu
+          for platform in linux/amd64 linux/arm64; do
+            echo "scanning ${platform}"
+            trivy image \
+              --platform "${platform}" \
+              --severity HIGH,CRITICAL \
+              --ignore-unfixed \
+              --exit-code 1 \
+              "${IMAGE}@${{ steps.image.outputs.digest }}"
+          done
+
+      - name: Package and push chart
+        id: chart
+        run: |
+          task release:chart
+          # `helm push` prints the chart manifest digest; dist/helm-push.log is
+          # its tee'd output. Fall back to the registry API via buildx if the
+          # output format ever changes.
+          digest=$(awk '/^Digest:/{print $2; exit}' dist/helm-push.log)
+          if [ -z "${digest}" ]; then
+            digest=$(docker buildx imagetools inspect \
+              "${CHART_REGISTRY#oci://}/${CHART_NAME}:${VERSION}" \
+              --format '{{json .Manifest}}' | jq -r .digest)
+          fi
+          test -n "${digest}" -a "${digest}" != "null"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.image.outputs.digest }}
+          format: spdx-json
+          output-file: dist/sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: dist/sbom.spdx.json
+          push-to-registry: true
+
+      - name: Sign image and chart
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.digest }}
+        run: |
+          cosign sign --yes "${IMAGE}@${IMAGE_DIGEST}"
+          cosign sign --yes "${CHART_REGISTRY#oci://}/${CHART_NAME}@${CHART_DIGEST}"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          prerelease=""
+          case "${VERSION}" in
+            *-*) prerelease="--prerelease" ;;
+          esac
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/*.tgz dist/sbom.spdx.json \
+            --generate-notes \
+            --verify-tag \
+            --title "${GITHUB_REF_NAME}" \
+            ${prerelease}

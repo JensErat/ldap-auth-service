@@ -1,0 +1,280 @@
+name: Kind E2E
+
+on:
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kind-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/jenserat/ldap-auth-service
+  KIND_CLUSTER: e2e
+  LDAP_NAMESPACE: auth
+  # renovate: datasource=helm depName=traefik/traefik
+  TRAEFIK_CHART_VERSION: "43.3.1"
+
+jobs:
+  kind-e2e:
+    name: Forward-auth flow on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # kubectl ships with the runner image; kind comes from the action.
+      - name: Create kind cluster
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+        with:
+          cluster_name: ${{ env.KIND_CLUSTER }}
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.16.3
+
+      - name: Build and load images
+        run: |
+          set -euxo pipefail
+          source test/integration/images.env
+          docker build -t "${IMAGE}:e2e" .
+          docker build \
+            --build-arg "OPENLDAP_BASE_IMAGE=${OPENLDAP_BASE_IMAGE}" \
+            -t ldap-auth-test:e2e -f test/ldap/Dockerfile test/ldap
+          kind load docker-image "${IMAGE}:e2e" --name "${KIND_CLUSTER}"
+          kind load docker-image ldap-auth-test:e2e --name "${KIND_CLUSTER}"
+
+      # The OpenLDAP fixture expects ca.crt/server.crt/server.key in /certs.
+      # Generate a throwaway CA so the service is exercised over LDAPS
+      # (matching the production Kanidm setup).
+      - name: Generate LDAP TLS material
+        run: |
+          set -euxo pipefail
+          certs=/tmp/ldap-certs
+          mkdir -p "${certs}"
+          openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
+            -subj "/CN=ldap-ca" \
+            -keyout "${certs}/ca.key" -out "${certs}/ca.crt"
+          openssl req -newkey rsa:2048 -sha256 -nodes \
+            -subj "/CN=ldap" \
+            -keyout "${certs}/server.key" -out "${certs}/server.csr"
+          printf 'subjectAltName=DNS:ldap,DNS:ldap.auth,DNS:ldap.auth.svc,DNS:ldap.auth.svc.cluster.local\n' \
+            > "${certs}/ext.cnf"
+          openssl x509 -req -sha256 -days 1 \
+            -in "${certs}/server.csr" \
+            -CA "${certs}/ca.crt" -CAkey "${certs}/ca.key" -CAcreateserial \
+            -extfile "${certs}/ext.cnf" \
+            -out "${certs}/server.crt"
+
+      - name: Deploy LDAP fixture
+        run: |
+          set -euxo pipefail
+          kubectl create namespace "${LDAP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n "${LDAP_NAMESPACE}" create secret generic ldap-certs \
+            --from-file=ca.crt=/tmp/ldap-certs/ca.crt \
+            --from-file=server.crt=/tmp/ldap-certs/server.crt \
+            --from-file=server.key=/tmp/ldap-certs/server.key
+          kubectl apply -f - <<'EOF'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: ldap
+            namespace: auth
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: ldap
+            template:
+              metadata:
+                labels:
+                  app: ldap
+              spec:
+                containers:
+                  - name: ldap
+                    image: ldap-auth-test:e2e
+                    imagePullPolicy: Never
+                    # The kind node inherits a very high RLIMIT_NOFILE from
+                    # the host; slapd sizes its descriptor table from it and
+                    # crashes. A sane limit is harmless everywhere else.
+                    command: ["/bin/sh", "-c"]
+                    args:
+                      - |
+                        ulimit -n 1024
+                        exec /entrypoint.sh
+                    ports:
+                      - name: ldap
+                        containerPort: 389
+                      - name: ldaps
+                        containerPort: 636
+                    volumeMounts:
+                      - name: certs
+                        mountPath: /certs
+                        readOnly: true
+                    readinessProbe:
+                      tcpSocket:
+                        port: 636
+                      initialDelaySeconds: 3
+                      periodSeconds: 3
+                volumes:
+                  - name: certs
+                    secret:
+                      secretName: ldap-certs
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: ldap
+            namespace: auth
+          spec:
+            selector:
+              app: ldap
+            ports:
+              - name: ldaps
+                port: 636
+                targetPort: 636
+              - name: ldap
+                port: 389
+                targetPort: 389
+          EOF
+          kubectl -n "${LDAP_NAMESPACE}" rollout status deploy/ldap --timeout=120s
+
+      - name: Install the chart
+        run: |
+          set -euxo pipefail
+          helm install ldap-auth deploy/helm/ldap-auth-service \
+            --namespace "${LDAP_NAMESPACE}" \
+            --set fullnameOverride=ldap-auth-service \
+            --set replicaCount=1 \
+            --set image.repository="${IMAGE}" \
+            --set image.tag=e2e \
+            --set config.LDAP_URL=ldaps://ldap.auth.svc:636 \
+            --set 'config.LDAP_BASE_DN=dc=example\,dc=com' \
+            --set 'config.LDAP_BIND_DN=cn=svc\,dc=example\,dc=com' \
+            --set ldapBindPassword=svcpassword \
+            --set config.LDAP_CA_FILE=/certs/ca.crt \
+            --set-json 'extraVolumes=[{"name":"certs","secret":{"secretName":"ldap-certs"}}]' \
+            --set-json 'extraVolumeMounts=[{"name":"certs","mountPath":"/certs","readOnly":true}]'
+          kubectl -n "${LDAP_NAMESPACE}" rollout status deploy/ldap-auth-service --timeout=180s
+
+      - name: Install Traefik
+        run: |
+          set -euxo pipefail
+          helm repo add traefik https://traefik.github.io/charts
+          helm repo update traefik
+          helm install traefik traefik/traefik \
+            --namespace traefik --create-namespace \
+            --version "${TRAEFIK_CHART_VERSION}" \
+            --set service.spec.type=ClusterIP
+          kubectl -n traefik rollout status deploy/traefik --timeout=180s
+
+      - name: Deploy whoami with forward-auth
+        run: |
+          set -euxo pipefail
+          source test/integration/images.env
+          kubectl create namespace apps --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n apps create deployment whoami --image="${WHOAMI_IMAGE}"
+          kubectl -n apps expose deployment whoami --port=80
+          kubectl apply -f - <<'EOF'
+          apiVersion: traefik.io/v1alpha1
+          kind: Middleware
+          metadata:
+            name: forward-auth
+            namespace: apps
+          spec:
+            forwardAuth:
+              address: http://ldap-auth-service.auth.svc.cluster.local:8080/auth
+              authRequestHeaders:
+                - Authorization
+              authResponseHeaders:
+                - X-Auth-User
+                - X-Auth-Name
+          ---
+          apiVersion: traefik.io/v1alpha1
+          kind: IngressRoute
+          metadata:
+            name: whoami
+            namespace: apps
+          spec:
+            entryPoints:
+              - web
+            routes:
+              - match: PathPrefix(`/`)
+                kind: Rule
+                services:
+                  - name: whoami
+                    port: 80
+                middlewares:
+                  - name: forward-auth
+                    namespace: apps
+          EOF
+          kubectl -n apps rollout status deploy/whoami --timeout=120s
+
+      - name: Assert the auth flow
+        run: |
+          set -euxo pipefail
+          port=$((20000 + RANDOM % 20000))
+          kubectl -n traefik port-forward svc/traefik "${port}":80 >/tmp/port-forward.log 2>&1 &
+          pf_pid=$!
+          trap 'kill "${pf_pid}" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if grep -q "Forwarding from" /tmp/port-forward.log 2>/dev/null; then break; fi
+            if ! kill -0 "${pf_pid}" 2>/dev/null; then
+              cat /tmp/port-forward.log
+              exit 1
+            fi
+            sleep 1
+          done
+          base="http://127.0.0.1:${port}"
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' "${base}/")
+          echo "no credentials -> ${code}"
+          test "${code}" = "401"
+
+          headers=$(curl -s -D - -o /dev/null "${base}/")
+          echo "${headers}" | grep -qi '^www-authenticate: basic'
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' -u alice:wrongpassword "${base}/")
+          echo "wrong password -> ${code}"
+          test "${code}" = "401"
+
+          # This is the first request that reaches the whoami backend: the
+          # 401 paths above stop at the forwardAuth middleware. Traefik's
+          # Kubernetes provider can still be propagating the just-created
+          # whoami Service endpoints, which surfaces as a 503 "no server
+          # available" even though the auth decision was 200. Bound that
+          # race instead of asserting the first attempt.
+          code=""
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /tmp/body -w '%{http_code}' -u alice:alicepassword "${base}/")
+            if [ "${code}" = "200" ]; then break; fi
+            echo "valid credentials -> ${code} (attempt ${attempt}/30), retrying"
+            sleep 1
+          done
+          echo "valid credentials -> ${code}"
+          if [ "${code}" != "200" ]; then
+            echo "last response body:"
+            cat /tmp/body || true
+            exit 1
+          fi
+          cat /tmp/body
+          grep -q 'X-Auth-User: alice' /tmp/body
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get all -A || true
+          kubectl -n auth describe pods || true
+          kubectl -n auth logs deploy/ldap --tail=200 || true
+          kubectl -n auth logs deploy/ldap-auth-service --tail=200 || true
+          kubectl -n traefik logs deploy/traefik --tail=200 || true
+          kubectl -n apps get middleware,ingressroute -o yaml || true
+          cat /tmp/port-forward.log || true
