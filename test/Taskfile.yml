@@ -13,3 +13,8 @@ tasks:
     desc: Build the test-only OpenLDAP fixture image
     cmds:
       - docker build -t ldap-auth-test:integration-test -f test/ldap/Dockerfile test/ldap
+
+  test:integration:kanidm:
+    desc: Run the Kanidm compatibility tests (requires Docker)
+    cmds:
+      - go test -tags "integration integration_kanidm" -race -count=1 -timeout 15m -run TestKanidm ./test/integration/...
