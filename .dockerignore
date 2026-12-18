@@ -1,0 +1,26 @@
+# Version control and editor state
+.git
+.gitignore
+.idea
+.vscode
+
+# Local build and tool output
+.bin
+dist
+coverage.out
+*.test
+*.out
+tmp
+
+# Not needed to build the binary
+.github
+deploy
+docs
+test
+Dockerfile
+.dockerignore
+renovate.json
+
+# Documentation
+*.md
+!LICENSE

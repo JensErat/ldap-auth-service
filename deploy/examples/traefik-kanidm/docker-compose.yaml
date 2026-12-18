@@ -1,0 +1,81 @@
+name: ldap-auth-service-traefik-kanidm
+
+# Example tags are pinned so Renovate can update them.
+services:
+  traefik:
+    image: traefik:v3.0
+    command:
+      - --entrypoints.web.address=:80
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.file.filename=/etc/traefik/dynamic.yaml
+      - --providers.file.watch=true
+      - --log.level=INFO
+      - --accesslog=true
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/dynamic.yaml:/etc/traefik/dynamic.yaml:ro
+    networks:
+      - auth-example
+
+  whoami:
+    image: traefik/whoami:v1.10.3
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.whoami.entrypoints: web
+      traefik.http.routers.whoami.rule: Host(`whoami.example.test`)
+      traefik.http.routers.whoami.middlewares: auth-chain@file
+      traefik.http.services.whoami.loadbalancer.server.port: "80"
+    networks:
+      - auth-example
+
+  ldap-auth-service:
+    # Built from the repository root; override the image for a published tag.
+    build:
+      context: ../../..
+      dockerfile: Dockerfile
+    image: ghcr.io/jenserat/ldap-auth-service:dev
+    environment:
+      LISTEN_ADDR: ":8080"
+      METRICS_ADDR: ":9090"
+      # Kanidm speaks LDAPS only; see kanidm.md.
+      LDAP_URL: "ldaps://kanidm:3636"
+      # LDAP_CA_FILE: "/etc/ldap/ca.pem"
+      LDAP_BIND_DN: "dn=token"
+      # Demo only: use a Secret or LDAP_BIND_PASSWORD_FILE in real deployments.
+      LDAP_BIND_PASSWORD: "replace-with-service-account-api-token"
+      LDAP_BASE_DN: "dc=idm,dc=example,dc=com"
+      LDAP_USERNAME_ATTRIBUTE: "name"
+      LDAP_FULLNAME_ATTRIBUTE: "displayname"
+      LDAP_USER_FILTER: "(&(class=account)(name={username}))"
+      # Only members of this group get through; verify the group DN against
+      # your directory before relying on it.
+      LDAP_AUTHORIZATION_FILTER: "(memberof=spn=vpn-users@idm.example.com,dc=idm,dc=example,dc=com)"
+    # Uncomment when using a private CA:
+    # volumes:
+    #   - ./kanidm-ca.pem:/etc/ldap/ca.pem:ro
+    networks:
+      - auth-example
+    # No Traefik labels: Traefik reaches this service over the compose network
+    # through the ForwardAuth middleware address.
+
+  # Kanidm is not started by this example by default. Uncomment and pin a
+  # released kanidm/server tag to run one locally; see kanidm.md for the
+  # bootstrap steps and the LDAP settings this service expects.
+  # kanidm:
+  #   image: kanidm/server:latest
+  #   environment:
+  #     KANIDM_DOMAIN: idm.example.com
+  #   volumes:
+  #     - kanidm-data:/data
+  #   networks:
+  #     - auth-example
+
+networks:
+  auth-example:
+    driver: bridge
+
+# volumes:
+#   kanidm-data:

@@ -1,0 +1,82 @@
+name: Helm
+
+on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "renovate.json"
+      - ".github/workflows/helm.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "deploy/**"
+      - "renovate.json"
+      - ".github/workflows/helm.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  helm-lint:
+    name: Helm lint and template
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.16.3
+      - name: Install kubeconform
+        env:
+          # renovate: datasource=github-releases depName=yannh/kubeconform
+          KUBECONFORM_VERSION: v0.6.7
+        run: |
+          go install github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Lint
+        run: >-
+          helm lint deploy/helm/ldap-auth-service
+          --set config.LDAP_URL=ldaps://ldap.example.com:636
+          --set 'config.LDAP_BASE_DN=dc=example\,dc=com'
+      - name: Template and validate
+        shell: bash
+        run: |
+          helm template ldap-auth deploy/helm/ldap-auth-service \
+            --set config.LDAP_URL=ldaps://ldap.example.com:636 \
+            --set 'config.LDAP_BASE_DN=dc=example\,dc=com' \
+            | kubeconform -strict -summary \
+                --schema-location default \
+                --schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+      - name: Template and validate ServiceMonitor
+        shell: bash
+        run: |
+          helm template ldap-auth deploy/helm/ldap-auth-service \
+            --set config.LDAP_URL=ldaps://ldap.example.com:636 \
+            --set 'config.LDAP_BASE_DN=dc=example\,dc=com' \
+            --set serviceMonitor.enabled=true \
+            | kubeconform -strict -summary \
+                --schema-location default \
+                --schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+
+  renovate-config-validator:
+    name: Validate Renovate config
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Validate renovate.json
+        run: npx --yes --package renovate -- renovate-config-validator renovate.json

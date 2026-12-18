@@ -1,0 +1,25 @@
+ldap-auth-service has been deployed to namespace {{ .Release.Namespace }}.
+
+This service is internal-only: the chart creates no Ingress. Point Traefik at
+it with a ForwardAuth middleware:
+
+  http://{{ include "ldap-auth-service.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/auth
+
+with authRequestHeaders ["Authorization"] and authResponseHeaders
+["X-Auth-User", "X-Auth-Name"]. Strip Authorization in a middleware chain after
+the ForwardAuth middleware if the backend must not receive the Basic
+credentials.
+
+{{- if .Values.networkPolicy.enabled }}
+A NetworkPolicy restricts ingress to Traefik (namespace selector
+{{ .Values.networkPolicy.traefikNamespaceSelector | toJson }})
+and monitoring ({{ .Values.networkPolicy.monitoringNamespaceSelector | toJson }}).
+Adjust networkPolicy.traefikNamespaceSelector / monitoringNamespaceSelector if
+those workloads run in different namespaces.
+{{- end }}
+
+Check the rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "ldap-auth-service.fullname" . }}
+
+The pod listens on {{ .Values.service.port }} for auth and health, and
+{{ .Values.metrics.port }} for metrics{{ if not .Values.metrics.enabled }} (disabled by metrics.enabled=false){{ end }}.
