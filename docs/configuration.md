@@ -144,11 +144,10 @@ Consequences:
 | `LDAP_INSECURE_SKIP_VERIFY=true` | No certificate verification. Warned at startup; exported as a metric label. |
 
 Use `LDAP_CA_FILE` when the directory uses a private CA (for example a
-self-signed Kanidm CA): the file's PEM certificates are appended to the system
+self-signed directory CA): the file's PEM certificates are appended to the system
 pool, so public certificates keep working. The TLS server name comes from the
 host in `LDAP_URL`, so connect through the hostname that is in the certificate.
 
-Kanidm only speaks LDAPS on port 3636 and does not support StartTLS.
 
 ## Bind DN and password
 
@@ -183,44 +182,14 @@ Kanidm only speaks LDAPS on port 3636 and does not support StartTLS.
 - `SHUTDOWN_TIMEOUT` bounds graceful draining after `SIGTERM`. The Helm chart
   sets `terminationGracePeriodSeconds` to 30s, larger than the 10s default.
 
-## Kanidm example
+## Examples
 
-Kanidm domain `idm.example.com`, LDAPS on 3636, a service-account API token,
-and a `vpn-users` group:
+The service only needs a standards-compliant LDAP directory (OpenLDAP,
+Kanidm, Active Directory, 389 Directory Server, ...). Complete examples live
+in [deployment.md](deployment.md) (Traefik + Kanidm) and the
+[Traefik + Kanidm example stack](../deploy/examples/traefik-kanidm/README.md).
 
-```yaml
-# Helm values (config is rendered into environment variables)
-config:
-  LDAP_URL: ldaps://idm.example.com:3636
-  LDAP_CA_FILE: /etc/ldap/kanidm-ca.pem
-  LDAP_BIND_DN: dn=token
-  LDAP_BASE_DN: dc=idm,dc=example,dc=com
-  LDAP_USERNAME_ATTRIBUTE: name
-  LDAP_FULLNAME_ATTRIBUTE: displayname
-  LDAP_USER_FILTER: (&(class=account)(name={username}))
-  LDAP_AUTHORIZATION_FILTER: (memberof=spn=vpn-users@idm.example.com,dc=idm,dc=example,dc=com)
-existingSecret: ldap-auth-service-bind   # contains key ldapBindPassword
-```
-
-Notes:
-
-- `LDAP_BIND_DN=dn=token` is Kanidm's reserved keyword DN: the password is the
-  service account's API token, and the account name is not part of the DN.
-- The service account needs read access to the accounts it authenticates (in
-  the integration tier, membership in `idm_people_pii_read`).
-- Kanidm groups are named by SPN, hence
-  `spn=vpn-users@idm.example.com,<base DN>`. Verify the actual group DN in your
-  directory before relying on it.
-- Keep `LDAP_STARTTLS=false`; Kanidm does not support StartTLS.
-
-More Kanidm details, including the exact DN and attribute choices tested in the
-Kanidm compatibility tier, are in
-[deploy/examples/traefik-kanidm/kanidm.md](../deploy/examples/traefik-kanidm/kanidm.md).
-
-## OpenLDAP example
-
-Stock OpenLDAP with the `memberOf` overlay, a read-only service account,
-and a `vpn-users` group:
+A minimal, directory-agnostic configuration:
 
 ```yaml
 config:
@@ -231,11 +200,7 @@ config:
   LDAP_USERNAME_ATTRIBUTE: uid
   LDAP_FULLNAME_ATTRIBUTE: cn
   LDAP_USER_FILTER: (uid={username})
-  LDAP_AUTHORIZATION_FILTER: (memberOf=cn=vpn-users,ou=groups,dc=example,dc=com)
 existingSecret: ldap-auth-service-bind
 ```
 
-With `LDAP_STARTTLS=true` and `LDAP_URL: ldap://ldap.example.com:389`, the
-service upgrades the connection before sending any credential. Plain
-`ldap://` without StartTLS requires `LDAP_ALLOW_PLAINTEXT=true` and exposes
-credentials on the network.
+Adjust the attribute names and filter to your directory schema.

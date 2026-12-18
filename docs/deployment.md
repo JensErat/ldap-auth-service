@@ -1,8 +1,15 @@
 # Deployment
 
-Production deployment of `ldap-auth-service` behind Traefik, authenticating
-against Kanidm. The service is internal-only: it has no Ingress of its own and
-is reached only by Traefik through a ForwardAuth middleware.
+`ldap-auth-service` is a single stateless container: it speaks HTTP to a
+forward-auth capable reverse proxy and LDAP to a directory. There is no
+required deployment mode - it runs under Docker or Podman directly, in
+Compose, in Kubernetes, or anywhere else a container runs. Traefik and
+Kanidm are used as examples throughout because that is the tested production
+pairing.
+
+Treat the service as internal-only: it has no user-facing UI and is meant to
+be called by the reverse proxy (and scraped for metrics), not exposed
+publicly.
 
 The companion example stack in
 [`deploy/examples/traefik-kanidm/`](../deploy/examples/traefik-kanidm/README.md)
@@ -12,30 +19,72 @@ try it with Docker Compose first.
 ## Topology
 
 ```text
-client --TLS--> Traefik (edge, terminates TLS)
-                  |  ForwardAuth to /auth, only Authorization forwarded
+client --TLS--> reverse proxy (e.g. Traefik, terminates TLS)
+                  |  forward auth to /auth, only Authorization forwarded
                   v
-            ldap-auth-service (ClusterIP, plain HTTP :8080)
+            ldap-auth-service (plain HTTP :8080)
                   |  search (service-bound) + user bind
                   v
-            Kanidm LDAP (LDAPS :3636, trusted directory)
+            LDAP directory (e.g. Kanidm, LDAPS :3636)
                   |
         protected app <-- request + X-Auth-User / X-Auth-Name
 ```
 
-The service holds the LDAP service-account token. It never stores user
-credentials, and Traefik forwards the Basic `Authorization` header to the
-backend by default unless you strip it (see the middleware chain below).
+The service holds the LDAP service-account credential. It never stores user
+credentials. Note that the reverse proxy forwards the Basic `Authorization`
+header to the backend by default unless you strip it (see the middleware
+chain below).
 
 ## Prerequisites
+
+For any deployment:
+
+- A container runtime (Docker, Podman, ...) or a Kubernetes cluster.
+- A reverse proxy with forward-auth support (Traefik, nginx `auth_request`,
+  Caddy, Envoy, ...).
+- An LDAP directory (Kanidm, OpenLDAP, Active Directory, ...) and a read-only
+  service account.
+
+For the Kanidm example:
+
+- Kanidm reachable over LDAPS on 3636, its CA certificate, and a service
+  account with an API token that can read the people you authenticate. See
+  the [Kanidm notes](../deploy/examples/traefik-kanidm/kanidm.md).
+
+For the Kubernetes example:
 
 - Kubernetes 1.27 or newer (the chart's `kubeVersion`).
 - Helm 3.8+ (OCI charts; no `helm repo add` needed).
 - Traefik installed (v3 with the `traefik.io/v1alpha1` CRDs; the kind E2E
   pins the Traefik Helm chart version in `.github/workflows/helm-e2e.yml`).
-- A Kanidm instance reachable over LDAPS on 3636, its CA certificate, and a
-  service account with an API token that can read the people you authenticate.
-  See the [Kanidm notes](../deploy/examples/traefik-kanidm/kanidm.md).
+
+## Example: running the container directly
+
+No orchestrator is required. The container listens on 8080 (auth, health) and
+9090 (metrics):
+
+```sh
+docker run -d --name ldap-auth-service \
+  -p 8080:8080 -p 9090:9090 \
+  -e LDAP_URL=ldaps://ldap.example.com:636 \
+  -e LDAP_CA_FILE=/etc/ldap/ca.pem \
+  -e LDAP_BIND_DN=cn=svc,dc=example,dc=com \
+  -e LDAP_BIND_PASSWORD_FILE=/run/secrets/ldap-bind \
+  -e LDAP_BASE_DN=dc=example,dc=com \
+  -v /path/to/ca.pem:/etc/ldap/ca.pem:ro \
+  -v /path/to/bind-password:/run/secrets/ldap-bind:ro \
+  ghcr.io/jenserat/ldap-auth-service:<version>
+```
+
+Point your reverse proxy's forward-auth endpoint at
+`http://127.0.0.1:8080/auth`. The
+[example stack](../deploy/examples/traefik-kanidm/README.md) does this with
+Docker Compose. A systemd unit or any other supervisor works the same way;
+only the container needs to run.
+
+> **The rest of this page is one Kubernetes example.** It uses Helm and
+> Traefik and is not a required deployment mode. Skip it if you run the
+> container directly.
 
 ## 1. Namespace, CA and bind secret
 
@@ -135,7 +184,7 @@ curl -i http://127.0.0.1:8080/readyz    # 200 with LDAP reachable, else 503
 `/readyz` performs a real connect, service bind and base-object search, cached
 for 5 seconds.
 
-## 3. Traefik ForwardAuth middleware
+## 3. ForwardAuth middleware (Traefik example)
 
 Only `Authorization` is forwarded to the auth service; the identity headers
 are copied back on success. A second middleware removes `Authorization` so the

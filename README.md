@@ -1,7 +1,7 @@
 # ldap-auth-service
 
-Minimal LDAP authentication service for forward auth (Traefik `forwardAuth`),
-written in Go.
+Minimal LDAP authentication service for forward auth (for example Traefik's
+`forwardAuth`), written in Go.
 
 It authenticates HTTP Basic credentials against an LDAP directory and answers
 the reverse proxy with `200`, `401`, `403` or `503`. It is stateless: no
@@ -30,7 +30,9 @@ sessions, no cookies, no credential storage.
 
 ## Quick start
 
-The Helm chart is published as an OCI artifact (Helm >= 3.8, no
+The service is a single stateless container: Docker/Podman, Compose, Kubernetes or
+anything else that runs a container works (see the [deployment guide](docs/deployment.md)).
+The Helm chart is one option and is published as an OCI artifact (Helm >= 3.8, no
 `helm repo add` needed):
 
 ```sh
@@ -57,7 +59,8 @@ helm install ldap-auth deploy/helm/ldap-auth-service \
   --set 'config.LDAP_BASE_DN=dc=idm\,dc=example\,dc=com'
 ```
 
-Then point Traefik at the service with a ForwardAuth middleware:
+Then point your reverse proxy at the service. With Traefik's ForwardAuth
+middleware, for example:
 
 ```yaml
 apiVersion: traefik.io/v1alpha1
@@ -75,16 +78,16 @@ spec:
       - X-Auth-Name
 ```
 
-See the [deployment guide](docs/deployment.md) for a full Traefik + Kanidm
+See the [deployment guide](docs/deployment.md) for an example Traefik + Kanidm
 setup, including the middleware chain that strips `Authorization` before the
 request reaches the backend.
 
 ## Documentation
 
 - [Configuration](docs/configuration.md) - every environment variable,
-  filter placeholders, TLS policy, Kanidm and OpenLDAP examples.
-- [Deployment](docs/deployment.md) - production Traefik + Kanidm walkthrough,
-  Helm values, NetworkPolicy, ServiceMonitor and upgrades.
+  filter placeholders and TLS policy.
+- [Deployment](docs/deployment.md) - Traefik + Kanidm example, with a
+  non-Kubernetes container path and a Kubernetes/Helm walkthrough.
 - [Security](docs/security.md) - threat model, controls, residual risks and a
   first-release canary checklist.
 - [Development](docs/development.md) - prerequisites, Taskfile tasks, test

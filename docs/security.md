@@ -11,11 +11,11 @@ vulnerability.
 client (untrusted)
    |  HTTPS
    v
-Traefik (trusted edge: terminates TLS, normalizes X-Forwarded-*, forwards
-   |      only Authorization to the auth service via authRequestHeaders)
+reverse proxy, e.g. Traefik (trusted edge: terminates TLS, normalizes
+   |      X-Forwarded-*, forwards only Authorization to the auth service)
    v
 ldap-auth-service (trusted: holds the LDAP service credential; plain HTTP
-   |                 inside the cluster; no persistence)
+   |                 on the local network; no persistence)
    v
 LDAP server (trusted: sole source of truth for identity and authorization)
 ```
@@ -29,14 +29,14 @@ Assets:
 
 Assumptions:
 
-- Traefik is the only network path to the service (enforced by
-  NetworkPolicy), and the upstream application is only reachable through
-  Traefik.
-- The cluster network is **not** a trust boundary: Basic credentials travel
-  in cleartext between Traefik and this service, and between the service and
-  the directory unless LDAPS/StartTLS is used.
-- A compromised LDAP server, a compromised Kubernetes node, a compromised
-  Traefik, or an attacker with the service-account token is out of scope.
+- The reverse proxy is the only network path to the service (for example
+  enforced by a Kubernetes NetworkPolicy or a firewall), and the upstream
+  application is only reachable through it.
+- The local network is **not** a trust boundary: Basic credentials travel
+  in cleartext between the proxy and this service, and between the service
+  and the directory unless LDAPS/StartTLS is used.
+- A compromised LDAP server, a compromised host, a compromised reverse
+  proxy, or an attacker with the service-account token is out of scope.
 - The directory is authoritative: if it says a user is valid, that is the
   truth this service propagates.
 
@@ -63,7 +63,7 @@ The specification numbers the controls S1-S13 (see
 | S8 | Least privilege | Read-only LDAP usage (searches and binds only, never writes); user search scoped to `LDAP_BASE_DN`; optional authorization filter narrows access further. Use a service account with read-only access. |
 | S9 | Bounded resources | HTTP server timeouts; LDAP dial timeout; per-request LDAP deadline used as search time limit; search size limits (2 for user search, 1 elsewhere); bounded connection pool. |
 | S10 | Container hardening | Distroless static image, non-root (`65532`), no shell, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp (chart defaults). |
-| S11 | No public exposure | ClusterIP only, no Ingress for the service; NetworkPolicy allows Traefik to 8080 and monitoring to 9090 only. |
+| S11 | No public exposure | The service has no public route of its own (ClusterIP or plain container network); network policy or firewall allows only the reverse proxy to 8080 and monitoring to 9090. |
 | S12 | Supply chain | Actions pinned by SHA; `gosec` via golangci-lint; `govulncheck` (`task vuln`); Trivy scan of release images; SBOM attestation, buildx provenance, and keyless cosign signatures for image and chart; Renovate-managed dependencies. CodeQL and dependency review are specified but not yet part of the workflow set. |
 | S13 | N/A by design | No CSRF surface (no cookies, no sessions), no redirects, no state-changing endpoints. |
 
@@ -82,18 +82,19 @@ rather than silently ignored.
    design). Every `/auth` request performs a search, a user bind and,
    if configured, an authorization search. `LDAP_POOL_SIZE` caps concurrent
    requests, and the pool absorbs connection setup, but an attacker can still
-   generate directory load and latency. Put Traefik rate limiting in front.
-3. **Basic credentials are forwarded upstream unless stripped.** Traefik
-   passes the original request (including `Authorization`) to the backend
-   after ForwardAuth succeeds. Use the `strip-authorization` middleware after
-   the ForwardAuth middleware in a chain, as shown in
-   [deployment.md](deployment.md). Inside the cluster the credentials are also
-   in cleartext on the Traefik-to-service hop (plain HTTP by design).
+   generate directory load and latency. Put rate limiting in front (Traefik,
+   or whatever your proxy provides).
+3. **Basic credentials are forwarded upstream unless stripped.** The
+   reverse proxy passes the original request (including `Authorization`) to
+   the backend after forward auth succeeds. Strip the header after the auth
+   middleware (the Traefik chain example is in [deployment.md](deployment.md)).
+   On the local network the credentials are also in cleartext on the
+   proxy-to-service hop (plain HTTP by design).
 4. **In-process rate limiting and trusted proxy handling are deferred.**
    `RATE_LIMIT_RPS`, `RATE_LIMIT_BURST` and `TRUSTED_PROXIES` are parsed and
    validated, but not enforced or applied; the service logs a warning when they
-   are set. Use Traefik's rate limit and do not rely on client-IP attribution
-   inside the service.
+   are set. Use your proxy's rate limit and do not rely on client-IP
+   attribution inside the service.
 5. **First release is untested in the field.** No image or chart has been
    published yet. Treat the first tag as a canary, not as a battle-tested
    release, and follow the checklist below.
@@ -104,6 +105,10 @@ rather than silently ignored.
 7. **Debug logs.** `LOG_LEVEL=debug` includes LDAP error details from the
    server. They never include passwords or `Authorization`, but they may
    include DN fragments. Do not ship debug logs to long-term storage.
+   Automated tests assert the no-secret property: the unit test
+   `TestAuthDoesNotLogSecretsAtInfo` and the integration case
+   `logs and metrics do not leak secrets` (run at debug level) check that no
+   password, token or `Authorization` value appears in logs or metrics.
 8. **Opt-in insecure settings.** `LDAP_INSECURE_SKIP_VERIFY=true` and
    `LDAP_ALLOW_PLAINTEXT=true` disable protections by operator choice; both are
    visible in configuration and (for skip-verify) in the config metric.
@@ -120,8 +125,8 @@ filters.
   rejected. Passwords may contain colons; the first colon separates username
   and password.
 - **Service credential:** `LDAP_BIND_PASSWORD`, or the content of
-  `LDAP_BIND_PASSWORD_FILE` (mutually exclusive). In Kubernetes, provide it via
-  the chart's Secret or `existingSecret`. `LDAP_BIND_DN` without a password is
+  `LDAP_BIND_PASSWORD_FILE` (mutually exclusive). Provide it through a secret
+  mechanism (for example the chart's Secret or `existingSecret` in Kubernetes). `LDAP_BIND_DN` without a password is
   a startup error to prevent an unauthenticated bind.
 - **Response headers:** `X-Auth-User` and `X-Auth-Name` are sanitized before
   being emitted; unsafe values are dropped, not escaped.
@@ -132,8 +137,8 @@ filters.
 
 ## Supervised-canary checklist for the first tag
 
-Run this before announcing the first release, on a disposable cluster with a
-Kanidm replica (or the Kanidm compatibility tier):
+Run this before announcing the first release, on a disposable environment with
+a directory replica (or the Kanidm compatibility tier):
 
 - [ ] The release tag is protected and the release workflow completed both
       gates (Trivy scan, Kanidm tier) before publishing.
@@ -141,17 +146,17 @@ Kanidm replica (or the Kanidm compatibility tier):
       expected workflow identity; check the SBOM attestation.
 - [ ] Install the chart from the OCI registry on a clean namespace; pods become
       ready and `/readyz` returns 200.
-- [ ] Through Traefik: valid member -> `200` with `X-Auth-User` and
+- [ ] Through the reverse proxy: valid member -> `200` with `X-Auth-User` and
       `X-Auth-Name`; non-member -> `403`; wrong password -> `401`; unknown user
       -> `401`; directory stopped -> `503`; no `Authorization` at the backend.
 - [ ] Empty password: no bind request appears in the directory logs.
 - [ ] `/metrics` is reachable only on 9090; no username, DN or IP labels; logs
       contain no password, token or `Authorization` value at `debug`.
-- [ ] NetworkPolicy: direct access from another namespace is blocked, while
-      Traefik and Prometheus work.
+- [ ] Network policy: direct access from another network or namespace is
+      blocked, while the proxy and Prometheus work.
 - [ ] LDAPS with the correct CA succeeds; with a wrong CA it fails closed;
       plaintext LDAP is refused without `LDAP_ALLOW_PLAINTEXT`.
-- [ ] Rolling upgrade with two replicas causes no failed requests; a
-      `helm rollback` returns to the previous revision.
+- [ ] Rolling upgrade with two replicas causes no failed requests; if you
+      deploy with Helm, `helm rollback` returns to the previous revision.
 - [ ] During pod termination, in-flight requests finish within
       `SHUTDOWN_TIMEOUT` (10s default, 30s grace period).
