@@ -1,0 +1,45 @@
+# Traefik dynamic configuration for the forward-auth end-to-end test.
+# The auth service, the LDAP fixture and whoami share one Docker network and
+# are reachable under these aliases.
+
+http:
+  routers:
+    whoami:
+      rule: PathPrefix(`/`)
+      entryPoints:
+        - web
+      middlewares:
+        - auth-chain
+      service: whoami
+
+  middlewares:
+    # Ask ldap-auth-service for a decision. Only Authorization is forwarded
+    # to the auth service; the identity headers are copied back on success.
+    ldap-auth:
+      forwardAuth:
+        address: http://auth:8080/auth
+        authRequestHeaders:
+          - Authorization
+        authResponseHeaders:
+          - X-Auth-User
+          - X-Auth-Name
+
+    # Basic credentials are only meant for the auth service. Remove the
+    # header before the request reaches the backend.
+    strip-authorization:
+      headers:
+        customRequestHeaders:
+          Authorization: ""
+
+    # Chain order matters: authenticate first, then strip.
+    auth-chain:
+      chain:
+        middlewares:
+          - ldap-auth
+          - strip-authorization
+
+  services:
+    whoami:
+      loadBalancer:
+        servers:
+          - url: http://whoami:80

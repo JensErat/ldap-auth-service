@@ -1,0 +1,71 @@
+# Base tree and fixtures for the integration suite.
+
+dn: dc=example,dc=com
+objectClass: top
+objectClass: dcObject
+objectClass: organization
+dc: example
+o: Example
+
+dn: ou=people,dc=example,dc=com
+objectClass: top
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=groups,dc=example,dc=com
+objectClass: top
+objectClass: organizationalUnit
+ou: groups
+
+dn: cn=vpn-users,ou=groups,dc=example,dc=com
+objectClass: top
+objectClass: groupOfNames
+cn: vpn-users
+member: uid=alice,ou=people,dc=example,dc=com
+member: uid=crlf,ou=people,dc=example,dc=com
+
+dn: cn=other-group,ou=groups,dc=example,dc=com
+objectClass: top
+objectClass: groupOfNames
+cn: other-group
+member: uid=bob,ou=people,dc=example,dc=com
+
+dn: uid=alice,ou=people,dc=example,dc=com
+objectClass: top
+objectClass: inetOrgPerson
+uid: alice
+cn: Alice Example
+sn: Example
+givenName: Alice
+displayName: Alice Example
+memberOf: cn=vpn-users,ou=groups,dc=example,dc=com
+userPassword: alicepassword
+
+dn: uid=bob,ou=people,dc=example,dc=com
+objectClass: top
+objectClass: inetOrgPerson
+uid: bob
+cn: Bob Example
+sn: Example
+givenName: Bob
+displayName: Bob Example
+memberOf: cn=other-group,ou=groups,dc=example,dc=com
+userPassword: bobpassword
+
+# Full name contains CRLF: the service must not emit it as X-Auth-Name.
+dn: uid=crlf,ou=people,dc=example,dc=com
+objectClass: top
+objectClass: inetOrgPerson
+uid: crlf
+sn: Example
+cn:: RXZpbA0KWC1JbmplY3RlZDogeWVz
+memberOf: cn=vpn-users,ou=groups,dc=example,dc=com
+userPassword: crlfpassword
+
+# Service account used for the search connection.
+dn: cn=svc,dc=example,dc=com
+objectClass: top
+objectClass: organizationalRole
+objectClass: simpleSecurityObject
+cn: svc
+userPassword: svcpassword

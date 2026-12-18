@@ -52,6 +52,16 @@
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*[A-Z0-9_]+_VERSION:\\s*[\"']?(?<currentValue>[^\"'\\s]+)"
       ]
+    },
+    {
+      "customType": "regex",
+      "description": "Integration test image references in test/integration/images.env",
+      "managerFilePatterns": [
+        "/(^|/)test/integration/images\\.env$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*[A-Z0-9_]+=(?<currentValue>\\S+)"
+      ]
     }
   ]
 }
