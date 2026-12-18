@@ -4,6 +4,9 @@ includes:
   deploy:
     taskfile: ./deploy/Taskfile.yml
     flatten: true
+  test:
+    taskfile: ./test/Taskfile.yml
+    flatten: true
 
 vars:
   BINARY: ldap-auth-service

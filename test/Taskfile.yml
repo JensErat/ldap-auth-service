@@ -1,0 +1,15 @@
+version: '3'
+
+# Included (flattened) by the repository root Taskfile, so tasks run from the
+# repository root.
+
+tasks:
+  test:integration:
+    desc: Run the containerized integration tests (requires Docker)
+    cmds:
+      - go test -tags integration -race -count=1 ./test/integration/...
+
+  test:ldap:image:
+    desc: Build the test-only OpenLDAP fixture image
+    cmds:
+      - docker build -t ldap-auth-test:integration-test -f test/ldap/Dockerfile test/ldap
