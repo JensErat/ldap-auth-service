@@ -64,6 +64,10 @@ func (c *Client) Close() {
 
 // Authenticate verifies username/password and applies the optional
 // authorization filter.
+//
+// LDAP network operations are bounded by the configured dial and request
+// timeouts; go-ldap v3 does not accept a context for them, so cancellation
+// stops work between operations rather than aborting an in-flight one.
 func (c *Client) Authenticate(ctx context.Context, username, password string) (User, error) {
 	// An empty password would be an unauthenticated bind on many servers.
 	if username == "" || password == "" {

@@ -18,6 +18,8 @@ vars:
     -X github.com/JensErat/ldap-auth-service/internal/version.Revision={{.REVISION}}
   # renovate: datasource=github-releases depName=golangci/golangci-lint
   GOLANGCI_LINT_VERSION: v2.16.0
+  # renovate: datasource=go depName=golang.org/x/vuln
+  GOVULNCHECK_VERSION: v1.11.0
 
 tasks:
   default:
@@ -45,6 +47,12 @@ tasks:
     deps: [tools]
     cmds:
       - ./.bin/golangci-lint run
+
+  vuln:
+    desc: Run govulncheck
+    deps: [tools]
+    cmds:
+      - ./.bin/govulncheck ./...
 
   test:
     desc: Run unit tests
@@ -78,10 +86,11 @@ tasks:
     cmds:
       - mkdir -p .bin
       - GOBIN="$PWD/.bin" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}}
+      - GOBIN="$PWD/.bin" go install golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}}
 
   ci:
     desc: Run everything CI runs
-    deps: [fmt:check, vet, lint, test:race, build]
+    deps: [fmt:check, vet, lint, vuln, test:race, build]
 
   clean:
     desc: Remove build artifacts

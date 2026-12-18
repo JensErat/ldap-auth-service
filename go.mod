@@ -2,6 +2,8 @@ module github.com/JensErat/ldap-auth-service
 
 go 1.27
 
+toolchain go1.27.5
+
 require (
 	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/jimlambrt/gldap v0.1.14
