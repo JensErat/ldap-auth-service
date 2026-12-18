@@ -3,6 +3,13 @@
 Packaging for `ldap-auth-service`: the container image, the Helm chart, a
 Traefik/Kanidm example, and the deploy-scoped Taskfile tasks.
 
+## Status
+
+The chart cannot roll out yet: the placeholder LDAP authenticator keeps
+`/readyz` at `503`, and no container image has been published. Do **not** push
+chart version `0.1.0` to the OCI registry until the LDAP client track is merged
+and the first usable image is published.
+
 ## Container image
 
 `Dockerfile` is a multi-stage build: a `golang` builder compiles a static
@@ -13,20 +20,20 @@ runtime stage is `gcr.io/distroless/static-debian12:nonroot`. The image exposes
 
 Base image tags are pinned in the file; Renovate adds digest pins.
 
-Build locally (once the Go code exists):
+Build locally:
 
 ```sh
-task deploy:image VERSION=dev
+task deploy:image DEPLOY_VERSION=dev
 ```
 
 Multi-arch push:
 
 ```sh
-task deploy:image:push VERSION=0.1.0
+task deploy:image:push DEPLOY_VERSION=0.1.0
 ```
 
-Both accept `IMAGE` (default `ghcr.io/jenserat/ldap-auth-service`) and
-`VERSION` (default `dev`).
+Both accept `DEPLOY_IMAGE` (default `ghcr.io/jenserat/ldap-auth-service`) and
+`DEPLOY_VERSION` (default `git describe --tags --always --dirty`).
 
 ## Helm chart
 
@@ -80,7 +87,8 @@ namespace and to 9090 only from the `monitoring` namespace; adjust
 
 ### Other defaults
 
-- 2 replicas, PDB with `minAvailable: 1`.
+- 2 replicas, PDB with `minAvailable: 1`; with `replicaCount: 1` the PDB
+  renders `maxUnavailable: 1` so a node drain is not blocked.
 - Non-root, read-only root filesystem, all capabilities dropped,
   `RuntimeDefault` seccomp.
 - Requests 10m CPU / 32Mi memory; memory limit 128Mi.

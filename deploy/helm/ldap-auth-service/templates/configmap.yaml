@@ -12,7 +12,14 @@ data:
   {{- fail "config.LDAP_BASE_DN is required" }}
   {{- end }}
   {{- range $key, $value := .Values.config }}
-  {{- if not (kindIs "invalid" $value) }}
+  {{- if and (ne $key "METRICS_ADDR") (not (kindIs "invalid" $value)) }}
   {{ $key }}: {{ toString $value | quote }}
   {{- end }}
+  {{- end }}
+  {{- if .Values.metrics.enabled }}
+  METRICS_ADDR: {{ default ":9090" .Values.config.METRICS_ADDR | quote }}
+  {{- else }}
+  # The binary only disables the admin listener on an empty value; a missing
+  # key would fall back to the :9090 default.
+  METRICS_ADDR: ""
   {{- end }}

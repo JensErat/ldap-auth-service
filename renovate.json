@@ -44,9 +44,10 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Taskfile tool versions annotated with # renovate: comments",
+      "description": "Taskfile and workflow tool versions annotated with # renovate: comments",
       "managerFilePatterns": [
-        "/(^|/)Taskfile\\.ya?ml$/"
+        "/(^|/)Taskfile\\.ya?ml$/",
+        "/(^|/)\\.github/workflows/[^/]+\\.ya?ml$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*[A-Z0-9_]+_VERSION:\\s*[\"']?(?<currentValue>[^\"'\\s]+)"

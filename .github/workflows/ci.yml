@@ -32,3 +32,6 @@ jobs:
 
       - name: Run CI
         run: task ci
+
+      - name: Build container image
+        run: docker build --build-arg VERSION=ci -t ldap-auth-service:ci .

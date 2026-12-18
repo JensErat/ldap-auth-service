@@ -6,7 +6,12 @@ metadata:
   labels:
     {{- include "ldap-auth-service.labels" . | nindent 4 }}
 spec:
+  {{- if lt (int .Values.replicaCount) 2 }}
+  # A single replica with minAvailable: 1 would block every node drain.
+  maxUnavailable: 1
+  {{- else }}
   minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "ldap-auth-service.selectorLabels" . | nindent 6 }}

@@ -6,17 +6,20 @@ version: "3"
 
 vars:
   DEPLOY_IMAGE: ghcr.io/jenserat/ldap-auth-service
-  DEPLOY_VERSION: dev
+  DEPLOY_VERSION:
+    sh: git describe --tags --always --dirty
   DEPLOY_REVISION:
     sh: git rev-parse --short HEAD
   HELM_CHART: deploy/helm/ldap-auth-service
   HELM_CHART_NAME: ldap-auth-service
   HELM_RELEASE: ldap-auth
   HELM_REGISTRY: oci://ghcr.io/jenserat/charts
-  # Dummy values so lint/template work without a real directory.
+  # Dummy values so lint/template work without a real directory. The comma in
+  # the base DN is escaped for Helm (--set splits on unescaped commas); the
+  # single quotes keep the shell from eating the backslash.
   HELM_SET: >-
     --set config.LDAP_URL=ldaps://ldap.example.com:636
-    --set config.LDAP_BASE_DN=dc=example,dc=com
+    --set 'config.LDAP_BASE_DN=dc=example\,dc=com'
 
 tasks:
   deploy:image:
@@ -54,11 +57,12 @@ tasks:
   helm:package:
     desc: Package the Helm chart into dist/
     cmds:
+      - rm -rf dist
       - mkdir -p dist
       - helm package {{.HELM_CHART}} --destination dist
 
   helm:push:
-    desc: Push the packaged chart to the OCI registry
+    desc: Push the packaged chart to the OCI registry (only after the LDAP client track is merged and a usable image is published)
     deps: [helm:package]
     cmds:
       - helm push dist/{{.HELM_CHART | base}}*.tgz {{.HELM_REGISTRY}}

@@ -110,6 +110,8 @@ networkPolicy:
 
 podDisruptionBudget:
   enabled: true
+  # Used when replicaCount >= 2. With a single replica the template renders
+  # maxUnavailable: 1 instead so a node drain is not blocked.
   minAvailable: 1
 
 resources:
