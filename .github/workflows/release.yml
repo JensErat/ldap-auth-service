@@ -19,6 +19,10 @@ env:
   IMAGE: ghcr.io/jenserat/ldap-auth-service
   CHART_REGISTRY: oci://ghcr.io/jenserat/charts
   CHART_NAME: ldap-auth-service
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: v0.77.0
+  # renovate: datasource=github-releases depName=sigstore/cosign
+  COSIGN_VERSION: v3.1.7
 
 jobs:
   scan:
@@ -45,8 +49,7 @@ jobs:
       - name: Set up Trivy
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
-          # renovate: datasource=github-releases depName=aquasecurity/trivy
-          version: v0.77.0
+          version: ${{ env.TRIVY_VERSION }}
 
       # Builds the image for the runner platform with --load, then fails the
       # job on HIGH/CRITICAL vulnerabilities that have a fix (spec §11 Trivy
@@ -122,14 +125,12 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          # renovate: datasource=github-releases depName=sigstore/cosign
-          cosign-release: "v3.1.7"
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Set up Trivy
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
-          # renovate: datasource=github-releases depName=aquasecurity/trivy
-          version: v0.77.0
+          version: ${{ env.TRIVY_VERSION }}
 
       - name: Resolve version
         run: |
