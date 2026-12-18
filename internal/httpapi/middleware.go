@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package httpapi
 
 import (
@@ -11,11 +13,24 @@ import (
 
 type contextKey int
 
-const requestIDKey contextKey = iota
+const (
+	requestIDKey contextKey = iota
+	outcomeKey
+)
 
 func requestIDFromContext(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey).(string)
 	return id
+}
+
+// outcome carries the forward-auth result from the handler to the access log.
+type outcome struct {
+	result string
+}
+
+func outcomeFromContext(ctx context.Context) *outcome {
+	out, _ := ctx.Value(outcomeKey).(*outcome)
+	return out
 }
 
 func (s *Server) middleware(next http.Handler) http.Handler {
@@ -41,12 +56,15 @@ func newRequestID() string {
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		out := &outcome{result: "-"}
+		r = r.WithContext(context.WithValue(r.Context(), outcomeKey, out))
 		recorder := &statusRecorder{ResponseWriter: w}
 		next.ServeHTTP(recorder, r)
 		s.logger.InfoContext(r.Context(), "http request",
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", recorder.status,
+			"result", out.result,
 			"duration_ms", time.Since(start).Milliseconds(),
 			"remote_ip", r.RemoteAddr,
 			"request_id", requestIDFromContext(r.Context()),

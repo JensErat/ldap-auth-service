@@ -22,5 +22,6 @@ Requires Go 1.27+, [Task](https://taskfile.dev) and Docker for integration tests
 
 ```bash
 task ci                 # format check, vet, lint, tests, build
-task test:integration   # container-based integration tests
 ```
+
+Integration test tasks arrive with the LDAP client milestone.
