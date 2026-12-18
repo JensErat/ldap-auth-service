@@ -1,24 +1,93 @@
 # Deployment
 
 Packaging for `ldap-auth-service`: the container image, the Helm chart, a
-Traefik/Kanidm example, and the deploy-scoped Taskfile tasks.
+Traefik/Kanidm example, the release pipeline and the deploy-scoped Taskfile
+tasks.
 
 ## Status
 
-The chart cannot roll out yet: the placeholder LDAP authenticator keeps
-`/readyz` at `503`, and no container image has been published. Do **not** push
-chart version `0.1.0` to the OCI registry until the LDAP client track is merged
-and the first usable image is published.
+The release pipeline is in place: pushing a `v*` tag builds and pushes the
+multi-arch image, signs it, packages and pushes the chart, and creates a GitHub
+release. No image or chart has been published yet; the first release is cut by
+pushing the first tag. Cut a release only after the release gate
+(`task test:integration`, `task test:integration:kanidm`, `task helm:e2e`) has
+passed on the commit being tagged.
+
+## Release process
+
+One tag drives everything:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` then runs on the tag:
+
+1. **Scan** (`scan` job, read-only): builds the image for the runner platform
+   with `--load` and runs Trivy (`task release:scan`). HIGH/CRITICAL
+   vulnerabilities with an available fix fail the workflow; nothing has been
+   pushed at that point.
+2. **Publish** (`release` job, after the scan):
+   - `task release:image` builds `linux/amd64,linux/arm64` with buildx and
+     pushes `ghcr.io/jenserat/ldap-auth-service:<version>`; `:latest` is added
+     only for non-prerelease tags (the version is the tag with the leading `v`
+     stripped).
+   - The manifest-list digest is read from the buildx metadata file
+     (`dist/image-metadata.json`).
+   - `task release:chart` clears `dist/`, packages the chart with
+     `--version`/`--app-version` set to the tag version, and pushes it to
+     `oci://ghcr.io/jenserat/charts`. The chart digest is parsed from the
+     `helm push` output (tee'd to `dist/helm-push.log`, falling back to
+     `docker buildx imagetools inspect`).
+   - Syft generates an SPDX SBOM of the image; it is attested to the image
+     with `actions/attest` (pushed to the registry) and attached to the GitHub
+     release.
+   - cosign signs both digests keyless (Fulcio/Rekor via GitHub OIDC).
+   - `gh release create` publishes generated notes with the chart `.tgz` and
+     the SBOM attached. Pre-release tags (any version containing `-`, e.g.
+     `v0.2.0-rc.1`) create a pre-release.
+
+The workflow needs no repository secrets beyond the default `GITHUB_TOKEN`. Its
+job-level permissions are the contract:
+
+| Permission | Used for |
+| --- | --- |
+| `contents: write` | creating the GitHub release |
+| `packages: write` | pushing image, chart and attestation to GHCR |
+| `id-token: write` | cosign keyless signing, SBOM attestation |
+| `attestations: write` | storing the SBOM attestation |
+
+Repository-side requirements: Actions must be allowed to create GitHub
+releases and write packages (the workflow declares the permissions itself, so
+the repository default can stay read-only); the `ghcr.io/jenserat/*` packages
+must grant the repository write access (automatic for the first push with
+`GITHUB_TOKEN` when the package does not exist yet). Optionally protect tags
+`v*` and add a `release` environment with required reviewers. Keyless signing
+needs no `COSIGN_KEY`/`COSIGN_PASSWORD`.
+
+### Dry run and scan locally
+
+```sh
+task release:dry-run   # builds the image locally (--load) and packages the chart
+task release:scan      # same local build, then Trivy HIGH/CRITICAL (fixed only)
+```
+
+`release:dry-run` prints the would-be image and chart references. Set
+`RELEASE_VERSION` (default: nearest git tag without `v`, or `0.0.0-dev`) and
+`DRY_RUN=true` in the environment to override; `release:image`/`release:chart`
+also run standalone. Requires Docker with buildx, Helm, and (for the scan)
+Trivy on `PATH`.
 
 ## Container image
 
 `Dockerfile` is a multi-stage build: a `golang` builder compiles a static
 binary (`CGO_ENABLED=0`, `-trimpath`, version/revision in ldflags) and the
 runtime stage is `gcr.io/distroless/static-debian12:nonroot`. The image exposes
-8080 (auth/health) and 9090 (metrics), runs as non-root with no shell, and has a
-`HEALTHCHECK` that calls `/ldap-auth-service healthcheck`.
-
-Base image tags are pinned in the file; Renovate adds digest pins.
+8080 (auth/health) and 9090 (metrics), runs as non-root with no shell, has a
+`HEALTHCHECK` that calls `/ldap-auth-service healthcheck`, and carries OCI
+labels (title, description, source, url, licenses, version, revision) fed by
+the `VERSION`/`REVISION` build args.
 
 Build locally:
 
@@ -26,7 +95,7 @@ Build locally:
 task deploy:image DEPLOY_VERSION=dev
 ```
 
-Multi-arch push:
+Multi-arch push (the release task is the tag-aware variant):
 
 ```sh
 task deploy:image:push DEPLOY_VERSION=0.1.0
@@ -40,6 +109,8 @@ Both accept `DEPLOY_IMAGE` (default `ghcr.io/jenserat/ldap-auth-service`) and
 The chart lives in `deploy/helm/ldap-auth-service` and is published as
 `oci://ghcr.io/jenserat/charts/ldap-auth-service`.
 
+Install from a checkout:
+
 ```sh
 helm install ldap-auth deploy/helm/ldap-auth-service \
   --namespace auth \
@@ -48,6 +119,31 @@ helm install ldap-auth deploy/helm/ldap-auth-service \
   --set config.LDAP_BASE_DN=dc=idm,dc=example,dc=com \
   --set config.LDAP_BIND_DN=dn=token \
   --set ldapBindPassword='<api-token>'
+```
+
+Consume the published chart (Helm >= 3.8, no `helm repo add` needed):
+
+```sh
+helm install ldap-auth oci://ghcr.io/jenserat/charts/ldap-auth-service \
+  --version 0.1.0 \
+  --namespace auth --create-namespace \
+  --set config.LDAP_URL=ldaps://kanidm.example.com:3636 \
+  --set config.LDAP_BASE_DN=dc=idm,dc=example,dc=com
+```
+
+Verify a release artifact with cosign (keyless, so the expected identity is
+the release workflow):
+
+```sh
+cosign verify \
+  --certificate-identity-regexp '^https://github.com/JensErat/ldap-auth-service/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/jenserat/ldap-auth-service@sha256:<digest>
+
+cosign verify \
+  --certificate-identity-regexp '^https://github.com/JensErat/ldap-auth-service/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/jenserat/charts/ldap-auth-service@sha256:<digest>
 ```
 
 Required settings (no chart defaults):
@@ -113,6 +209,30 @@ config:
 existingSecret: ldap-auth-service-bind
 ```
 
+## Kind E2E
+
+`.github/workflows/kind-e2e.yml` (pull requests and manual dispatch) runs the
+full forward-auth path on a kind cluster:
+
+1. Builds the service image and the OpenLDAP fixture from `test/ldap/`, loads
+   both into kind.
+2. Generates a throwaway CA and server certificate with `openssl`, creates the
+   `ldap-certs` Secret, and deploys the fixture with the seeded users
+   (`alice`/`alicepassword`, service account `cn=svc`).
+3. Installs the chart with `LDAP_URL=ldaps://ldap.auth.svc:636` and the CA
+   mounted from the Secret, so readiness proves a real LDAP connect and bind.
+4. Installs Traefik from its Helm chart, deploys `traefik/whoami`, and applies a
+   ForwardAuth `Middleware` plus an `IngressRoute`.
+5. Port-forwards Traefik and asserts: no credentials -> `401` with a Basic
+   challenge, wrong password -> `401`, valid credentials -> `200` with
+   `X-Auth-User: alice` reaching whoami.
+
+Simplifications versus production: one LDAP replica and one service replica,
+no authorization filter, plain HTTP between Traefik and the service, and
+`kubectl port-forward` instead of a LoadBalancer. The job is bounded to 25
+minutes. To reproduce locally: `kind create cluster`, then follow the steps in
+the workflow.
+
 ## Traefik + Kanidm example
 
 `deploy/examples/traefik-kanidm/` contains a compose stack (Traefik, whoami,
@@ -129,6 +249,10 @@ task helm:lint
 task helm:template
 task helm:package
 task helm:push
+task release:image
+task release:chart
+task release:scan
+task release:dry-run
 ```
 
 `helm:template` renders the chart and pipes it through
