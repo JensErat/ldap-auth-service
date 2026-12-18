@@ -1,0 +1,7 @@
+/bin/
+/.bin/
+/dist/
+coverage.out
+*.test
+*.prof
+.env
