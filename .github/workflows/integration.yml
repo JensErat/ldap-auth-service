@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: integration-${{ github.ref }}
+  group: integration-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -38,6 +38,9 @@ jobs:
       - name: Vet integration-tagged code
         run: go vet -tags integration ./...
 
+      - name: Vet Kanidm-tagged code
+        run: go vet -tags "integration integration_kanidm" ./...
+
       - name: Run integration tests
         run: task test:integration
 
@@ -62,9 +65,6 @@ jobs:
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Vet Kanidm-tagged code
-        run: go vet -tags "integration integration_kanidm" ./...
 
       - name: Run Kanidm compatibility tests
         run: task test:integration:kanidm

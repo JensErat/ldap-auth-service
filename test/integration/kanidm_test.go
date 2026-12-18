@@ -116,11 +116,11 @@ func recoverKanidmPassword(t *testing.T, server testcontainers.Container, accoun
 		t.Fatalf("reading recover-account output: %v", err)
 	}
 	if code != 0 {
-		t.Fatalf("recover-account %s exited %d:\n%s", account, code, out)
+		t.Fatalf("recover-account %s exited %d:\n%s", account, code, redact(string(out)))
 	}
 	match := regexp.MustCompile(`new_password: "([^"]+)"`).FindStringSubmatch(string(out))
 	if match == nil {
-		t.Fatalf("no password in recover-account output:\n%s", out)
+		t.Fatalf("no password in recover-account output:\n%s", redact(string(out)))
 	}
 	return match[1]
 }
@@ -155,12 +155,13 @@ func (f *kanidmFixture) provision(t *testing.T) {
 
 	for _, person := range []struct {
 		name     string
+		display  string
 		password func(string) string
 	}{
-		{"alice", userPassword},
-		{"bob", bobPassword},
+		{"alice", "Alice Liddell", userPassword},
+		{"bob", "Bob Builder", bobPassword},
 	} {
-		run(admin, "person", "create", person.name, person.name)
+		run(admin, "person", "create", person.name, person.display)
 		run(admin, "person", "posix", "set", person.name, "--shell", "/bin/sh")
 		run(person.password, "person", "posix", "set-password", person.name)
 	}
@@ -173,7 +174,7 @@ func (f *kanidmFixture) provision(t *testing.T) {
 	output := run(admin, "service-account", "api-token", "generate", "ldap_auth", "integration")
 	f.token = regexp.MustCompile(`eyJ[A-Za-z0-9_.\-]+`).FindString(output)
 	if f.token == "" {
-		t.Fatalf("no API token in CLI output:\n%s", output)
+		t.Fatalf("no API token in CLI output:\n%s", redact(output))
 	}
 }
 
@@ -203,15 +204,38 @@ func (s *syncBuffer) Len() int {
 
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 
+var (
+	recoveredPasswordPattern = regexp.MustCompile(`new_password: "[^"]*"`)
+	tokenPattern             = regexp.MustCompile(`eyJ[A-Za-z0-9_.\-]+`)
+)
+
+// redact removes generated credentials from output before it is logged.
+func redact(s string) string {
+	s = recoveredPasswordPattern.ReplaceAllString(s, `new_password: "[REDACTED]"`)
+	s = tokenPattern.ReplaceAllString(s, "[REDACTED]")
+	for _, password := range []string{kanidmUserPassword, kanidmBobPassword} {
+		s = strings.ReplaceAll(s, password, "[REDACTED]")
+	}
+	return s
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // runKanidmCLI drives the interactive kanidm CLI inside the tools container.
 // The CLI refuses to read passwords from a non-terminal, so the docker exec is
 // wrapped in script(1); an input is written whenever a password prompt appears.
 func runKanidmCLI(t *testing.T, toolsID string, inputFor func(prompt string) string, args ...string) string {
 	t.Helper()
 
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = shellQuote(arg)
+	}
 	command := fmt.Sprintf(
 		"docker exec -it %s kanidm -H https://%s:8443 -C /data/ca.pem %s",
-		toolsID, kanidmDomain, strings.Join(args, " "),
+		toolsID, kanidmDomain, strings.Join(quoted, " "),
 	)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -238,13 +262,14 @@ func runKanidmCLI(t *testing.T, toolsID string, inputFor func(prompt string) str
 		select {
 		case err := <-done:
 			if err != nil {
-				t.Fatalf("kanidm %s failed: %v\n%s", strings.Join(args, " "), err, output.String())
+				t.Fatalf("kanidm %s failed: %v\n%s", strings.Join(args, " "), err, redact(output.String()))
 			}
 			return output.String()
 		case <-ctx.Done():
-			t.Fatalf("kanidm %s timed out\n%s", strings.Join(args, " "), output.String())
+			t.Fatalf("kanidm %s timed out\n%s", strings.Join(args, " "), redact(output.String()))
 		case <-ticker.C:
-			window := ansiPattern.ReplaceAllString(output.String()[consumed:], "")
+			snapshot := output.String()
+			window := ansiPattern.ReplaceAllString(snapshot[consumed:], "")
 			trimmed := strings.TrimSpace(window)
 			if !strings.HasSuffix(trimmed, ":") || !strings.Contains(strings.ToLower(trimmed), "password") {
 				continue
@@ -252,7 +277,7 @@ func runKanidmCLI(t *testing.T, toolsID string, inputFor func(prompt string) str
 			if _, err := io.WriteString(stdin, inputFor(strings.ToLower(trimmed))+"\n"); err != nil {
 				t.Fatalf("writing to the kanidm CLI: %v", err)
 			}
-			consumed = output.Len()
+			consumed = len(snapshot)
 		}
 	}
 }
@@ -285,6 +310,9 @@ func TestKanidm(t *testing.T) {
 		requireStatus(t, resp, http.StatusOK)
 		if got := resp.Header.Get("X-Auth-User"); got != "alice" {
 			t.Errorf("X-Auth-User = %q, want alice", got)
+		}
+		if got := resp.Header.Get("X-Auth-Name"); got != "Alice Liddell" {
+			t.Errorf("X-Auth-Name = %q, want Alice Liddell", got)
 		}
 	})
 
