@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	goldap "github.com/go-ldap/ldap/v3"
@@ -29,6 +30,8 @@ type Client struct {
 	metrics *metrics.Metrics
 	pool    *pool
 	tls     *tls.Config
+	// whoami is a seam for tests; production uses the LDAP WhoAmI operation.
+	whoami func(*goldap.Conn) (string, error)
 }
 
 // NewClient builds an LDAP client and its service-bound connection pool.
@@ -52,6 +55,13 @@ func NewClient(cfg config.LDAPConfig, m *metrics.Metrics, logger *slog.Logger) (
 		logger:  logger,
 		metrics: m,
 		tls:     tlsConfig,
+	}
+	c.whoami = func(conn *goldap.Conn) (string, error) {
+		res, err := conn.WhoAmI(nil)
+		if err != nil {
+			return "", err
+		}
+		return res.AuthzID, nil
 	}
 	c.pool = newPool(cfg.PoolSize, cfg.PoolIdleTimeout, c.dialService)
 	return c, nil
@@ -85,7 +95,7 @@ func (c *Client) Authenticate(ctx context.Context, username, password string) (U
 		return User{}, err
 	}
 
-	if err := c.bindUser(ctx, user.DN, password); err != nil {
+	if err := c.bindIdentity(ctx, user, password); err != nil {
 		return User{}, err
 	}
 
@@ -95,7 +105,7 @@ func (c *Client) Authenticate(ctx context.Context, username, password string) (U
 		return User{}, err
 	}
 
-	return user, nil
+	return user.User, nil
 }
 
 // Ready reports whether the directory is reachable and the service account can
@@ -129,7 +139,14 @@ func (c *Client) Ready(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) findUser(ctx context.Context, conn *goldap.Conn, username string) (User, error) {
+// directoryEntry is a searched account plus the trait that decides how it
+// authenticates.
+type directoryEntry struct {
+	User
+	serviceAccount bool
+}
+
+func (c *Client) findUser(ctx context.Context, conn *goldap.Conn, username string) (directoryEntry, error) {
 	req := goldap.NewSearchRequest(
 		c.cfg.BaseDN,
 		goldap.ScopeWholeSubtree,
@@ -138,7 +155,7 @@ func (c *Client) findUser(ctx context.Context, conn *goldap.Conn, username strin
 		c.searchTimeLimit(),
 		false,
 		c.cfg.RenderUserFilter(username),
-		[]string{c.cfg.UsernameAttribute, c.cfg.FullNameAttribute},
+		[]string{c.cfg.UsernameAttribute, c.cfg.FullNameAttribute, "objectClass"},
 		nil,
 	)
 
@@ -148,33 +165,44 @@ func (c *Client) findUser(ctx context.Context, conn *goldap.Conn, username strin
 		c.metrics.ObserveLDAPOperation("search", resultLabel(err), time.Since(start))
 		switch {
 		case goldap.IsErrorWithCode(err, goldap.LDAPResultSizeLimitExceeded):
-			return User{}, ErrAmbiguousUser
+			return directoryEntry{}, ErrAmbiguousUser
 		case goldap.IsErrorWithCode(err, goldap.LDAPResultReferral):
 			// A referral-only response is a fail-closed "no match"; the
 			// connection itself is healthy and stays in the pool.
-			return User{}, ErrInvalidCredentials
+			return directoryEntry{}, ErrInvalidCredentials
 		}
 		_ = conn.Close() // the deferred put discards a closed connection
-		return User{}, c.fail(ctx, "search user", ErrUnavailable, err)
+		return directoryEntry{}, c.fail(ctx, "search user", ErrUnavailable, err)
 	}
 	c.metrics.ObserveLDAPOperation("search", metrics.LDAPResultSuccess, time.Since(start))
 
 	switch len(res.Entries) {
 	case 0:
-		return User{}, ErrInvalidCredentials
+		return directoryEntry{}, ErrInvalidCredentials
 	case 1:
 	default:
-		return User{}, ErrAmbiguousUser
+		return directoryEntry{}, ErrAmbiguousUser
 	}
 
 	entry := res.Entries[0]
 	if entry.DN == "" {
-		return User{}, ErrInvalidCredentials
+		return directoryEntry{}, ErrInvalidCredentials
 	}
-	return User{
-		Username: username,
-		FullName: entry.GetAttributeValue(c.cfg.FullNameAttribute),
-		DN:       entry.DN,
+	fullName := ""
+	if values := entry.GetEqualFoldAttributeValues(c.cfg.FullNameAttribute); len(values) > 0 {
+		fullName = values[0]
+	}
+	classes := append(
+		entry.GetEqualFoldAttributeValues("objectClass"),
+		entry.GetEqualFoldAttributeValues("class")...,
+	)
+	return directoryEntry{
+		User: User{
+			Username: username,
+			FullName: fullName,
+			DN:       entry.DN,
+		},
+		serviceAccount: hasClass(classes, "service_account"),
 	}, nil
 }
 
@@ -194,6 +222,47 @@ func (c *Client) bindUser(ctx context.Context, dn, password string) error {
 		return c.fail(ctx, "bind user", ErrUnavailable, err)
 	}
 	c.metrics.ObserveLDAPOperation("bind", metrics.LDAPResultSuccess, time.Since(start))
+	return nil
+}
+
+// bindIdentity verifies the password for an entry. Service accounts use the
+// token bind when configured; everyone else binds as the entry DN or the
+// configured DN template (Kanidm application passwords).
+func (c *Client) bindIdentity(ctx context.Context, entry directoryEntry, password string) error {
+	if entry.serviceAccount && c.cfg.TokenBindDN != "" {
+		return c.bindToken(ctx, entry, password)
+	}
+	dn := entry.DN
+	if template := c.cfg.RenderUserDNTemplate(entry.Username); template != "" {
+		dn = template
+	}
+	return c.bindUser(ctx, dn, password)
+}
+
+// bindToken binds the configured token DN with the presented secret and
+// verifies with WhoAmI that the token belongs to the searched account.
+func (c *Client) bindToken(ctx context.Context, entry directoryEntry, token string) error {
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return c.fail(ctx, "dial for token bind", ErrUnavailable, err)
+	}
+	defer conn.Close()
+
+	start := time.Now()
+	if err := conn.Bind(c.cfg.TokenBindDN, token); err != nil {
+		c.metrics.ObserveLDAPOperation("bind", resultLabel(err), time.Since(start))
+		return c.fail(ctx, "bind token", tokenBindFailure(err), err)
+	}
+	c.metrics.ObserveLDAPOperation("bind", metrics.LDAPResultSuccess, time.Since(start))
+
+	authzID, err := c.whoami(conn)
+	if err != nil {
+		return c.fail(ctx, "whoami", ErrUnavailable, err)
+	}
+	if !identityMatches(authzID, entry) {
+		c.logger.DebugContext(ctx, "token identity does not match the requested account", "account", entry.Username)
+		return ErrInvalidCredentials
+	}
 	return nil
 }
 
@@ -291,6 +360,17 @@ func (c *Client) searchTimeLimit() int {
 	return seconds
 }
 
+// tokenBindFailure classifies a failed token bind: a server-side rejection is
+// a credential failure, a transport problem is an outage. go-ldap uses result
+// codes >= 2000 for client-side errors (network, encoding, ...).
+func tokenBindFailure(err error) error {
+	var ldapErr *goldap.Error
+	if errors.As(err, &ldapErr) && ldapErr.ResultCode < 2000 {
+		return ErrInvalidCredentials
+	}
+	return ErrUnavailable
+}
+
 func resultLabel(err error) string {
 	switch {
 	case err == nil:
@@ -331,4 +411,49 @@ func buildTLSConfig(cfg config.LDAPConfig, serverName string) (*tls.Config, erro
 	}
 	tlsConfig.RootCAs = roots
 	return tlsConfig, nil
+}
+
+// identityMatches reports whether a WhoAmI authzID identifies the entry.
+func identityMatches(authzID string, entry directoryEntry) bool {
+	id := strings.TrimSpace(authzID)
+	id = strings.TrimSpace(strings.TrimPrefix(id, "dn:"))
+	if name, ok := strings.CutPrefix(id, "u:"); ok {
+		name = strings.TrimSpace(name)
+		if sameDN(name, entry.DN) {
+			return true
+		}
+		if at := strings.Index(name, "@"); at >= 0 {
+			name = name[:at]
+		}
+		return strings.EqualFold(name, entry.Username)
+	}
+	return sameDN(id, entry.DN)
+}
+
+func sameDN(a, b string) bool {
+	da, err := goldap.ParseDN(a)
+	if err != nil {
+		return false
+	}
+	db, err := goldap.ParseDN(b)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(da.String(), db.String())
+}
+
+func hasClass(classes []string, want string) bool {
+	want = normalizeClass(want)
+	for _, class := range classes {
+		if normalizeClass(class) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeClass tolerates the underscore/case differences between directory
+// schemas (service_account vs serviceaccount).
+func normalizeClass(class string) string {
+	return strings.ReplaceAll(strings.ToLower(class), "_", "")
 }

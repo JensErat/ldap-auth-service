@@ -37,11 +37,12 @@ const (
 )
 
 type kanidmFixture struct {
-	caFile  string
-	server  testcontainers.Container
-	tools   testcontainers.Container
-	token   string
-	adminPW string
+	caFile       string
+	server       testcontainers.Container
+	tools        testcontainers.Container
+	token        string
+	machineToken string
+	adminPW      string
 }
 
 func kanidmEnv() map[string]string {
@@ -176,6 +177,16 @@ func (f *kanidmFixture) provision(t *testing.T) {
 	if f.token == "" {
 		t.Fatalf("no API token in CLI output:\n%s", redact(output))
 	}
+
+	// A service account that authenticates through the forward-auth endpoint.
+	run(admin, "service-account", "create", "machine-auth", "MachineAuth", "idm_admins")
+	machineOutput := run(admin, "service-account", "api-token", "generate", "machine-auth", "nightly")
+	f.machineToken = regexp.MustCompile(`eyJ[A-Za-z0-9_.\-]+`).FindString(machineOutput)
+	if f.machineToken == "" {
+		t.Fatalf("no machine API token in CLI output:\n%s", redact(machineOutput))
+	}
+	// The search account must be able to read service accounts.
+	run(admin, "group", "add-members", "idm_service_account_admins", "ldap_auth")
 }
 
 // syncBuffer is a bytes.Buffer safe for concurrent writers and readers.
@@ -296,6 +307,13 @@ func kanidmAuthEnv(token, authorizationFilter string) map[string]string {
 	}
 }
 
+func kanidmServiceAccountEnv(searchToken string) map[string]string {
+	env := kanidmAuthEnv(searchToken, "")
+	env["LDAP_TOKEN_BIND_DN"] = "dn=token"
+	env["LDAP_USER_FILTER"] = "(&(|(class=account)(class=service_account))(name={username}))"
+	return env
+}
+
 func TestKanidm(t *testing.T) {
 	nw := newNetwork(t)
 	fixture := startKanidm(t, nw)
@@ -326,8 +344,8 @@ func TestKanidm(t *testing.T) {
 
 		resp := getWithBasicAuth(t, authzPublic+"/auth", "alice", kanidmUserPassword)
 		if resp.StatusCode != http.StatusOK {
-			t.Logf("service logs:\n%s", tail(containerLogs(t, authz), 3000))
-			t.Logf("kanidm logs:\n%s", tail(containerLogs(t, fixture.server), 3000))
+			t.Logf("service logs:\n%s", redact(tail(containerLogs(t, authz), 3000)))
+			t.Logf("kanidm logs:\n%s", redact(tail(containerLogs(t, fixture.server), 3000)))
 		}
 		requireStatus(t, resp, http.StatusOK)
 		requireStatus(t, getWithBasicAuth(t, authzPublic+"/auth", "bob", kanidmBobPassword), http.StatusForbidden)
@@ -336,6 +354,41 @@ func TestKanidm(t *testing.T) {
 	t.Run("wrong password", func(t *testing.T) {
 		resp := getWithBasicAuth(t, public+"/auth", "alice", "wrong-password")
 		requireStatus(t, resp, http.StatusUnauthorized)
+	})
+
+	t.Run("service account token", func(t *testing.T) {
+		authSA := startAuth(t, authOptions{
+			network: nw,
+			certs:   certs,
+			env:     kanidmServiceAccountEnv(fixture.token),
+		})
+		publicSA := containerURL(t, authSA, "8080/tcp")
+		requireEventuallyStatus(t, publicSA+"/readyz", http.StatusOK, 20*time.Second)
+
+		resp := getWithBasicAuth(t, publicSA+"/auth", "machine-auth", fixture.machineToken)
+		if resp.StatusCode != http.StatusOK {
+			t.Logf("service logs:\n%s", redact(tail(containerLogs(t, authSA), 4000)))
+			t.Logf("kanidm logs:\n%s", redact(tail(containerLogs(t, fixture.server), 4000)))
+		}
+		requireStatus(t, resp, http.StatusOK)
+		if got := resp.Header.Get("X-Auth-User"); got != "machine-auth" {
+			t.Errorf("X-Auth-User = %q, want machine-auth", got)
+		}
+
+		// A token cannot claim a different account.
+		mismatch := getWithBasicAuth(t, publicSA+"/auth", "alice", fixture.machineToken)
+		if mismatch.StatusCode != http.StatusUnauthorized {
+			t.Logf("service logs:\n%s", redact(tail(containerLogs(t, authSA), 4000)))
+			t.Logf("kanidm logs:\n%s", redact(tail(containerLogs(t, fixture.server), 4000)))
+		}
+		requireStatus(t, mismatch, http.StatusUnauthorized)
+		// A wrong token is rejected (last: failed binds can softlock).
+		wrong := getWithBasicAuth(t, publicSA+"/auth", "machine-auth", "wrong-token")
+		if wrong.StatusCode != http.StatusUnauthorized {
+			t.Logf("service logs:\n%s", redact(tail(containerLogs(t, authSA), 4000)))
+			t.Logf("kanidm logs:\n%s", redact(tail(containerLogs(t, fixture.server), 4000)))
+		}
+		requireStatus(t, wrong, http.StatusUnauthorized)
 	})
 
 	t.Run("directory down is 503", func(t *testing.T) {

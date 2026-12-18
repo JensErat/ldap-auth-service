@@ -54,6 +54,8 @@ put it in a ConfigMap or logs.
 | `LDAP_USERNAME_ATTRIBUTE` | `uid` | Attribute that holds the login name and is available as `{username_attribute}` in filters. Kanidm: `name` (or `spn`). Must not be empty. `X-Auth-User` echoes the submitted username. |
 | `LDAP_FULLNAME_ATTRIBUTE` | `cn` | Attribute reported as `X-Auth-Name`. Kanidm: `displayname`. Must not be empty. |
 | `LDAP_AUTHORIZATION_FILTER` | empty | Optional filter evaluated against the user's own entry; see below. |
+| `LDAP_USER_DN_TEMPLATE` | empty | Bind DN template for person entries, e.g. `user={username},app=ldap-auth,dc=example,dc=com` (Kanidm application passwords). Must contain `{username}` (escaped as a DN component) and render to a valid DN. Empty binds as the DN found by search. |
+| `LDAP_TOKEN_BIND_DN` | empty | Enables service-account token authentication: entries of class `service_account` bind as this DN (Kanidm: `dn=token`) with the presented secret, and `WhoAmI` must match the entry. Must be a valid DN. |
 | `LDAP_REFERRALS` | `false` | Accepted for forward compatibility. Referrals are **never followed** (go-ldap does not chase them); a referral-only response fails closed as `401`. |
 | `LDAP_DIAL_TIMEOUT` | `5s` | Timeout for dialing (and TLS-handshaking) one LDAP connection. Must be positive. |
 | `LDAP_REQUEST_TIMEOUT` | `10s` | Per-request LDAP deadline, LDAP connection timeout, and search time limit (in whole seconds, at least 1). Must be positive. |
@@ -132,6 +134,43 @@ Consequences:
   entries, but the search is base-scoped on the user's own DN. Use an attribute
   already present on the user entry (`memberOf`/`memberof`, or a custom
   attribute) instead.
+
+## Application passwords and service accounts
+
+`LDAP_USER_DN_TEMPLATE` and `LDAP_TOKEN_BIND_DN` handle credentials whose bind
+DN is not the user's own entry DN. Leave both empty for classic binds as the
+searched entry DN (for example a POSIX password).
+
+**Application passwords (Kanidm).** A person's application password is bound as
+an application-scoped DN (`user=<name>,app=<application>,<base DN>`), not as the
+person DN:
+
+```sh
+LDAP_USER_DN_TEMPLATE='user={username},app=ldap-auth,dc=idm,dc=example,dc=com'
+```
+
+`{username}` is escaped as a DN component (RFC 4514). The user search still
+runs and provides the entry DN for `X-Auth-Name` and the authorization filter.
+Setting the template routes every person bind through it, so POSIX password
+binds for people then fail; use a separate instance or leave it empty if you
+need POSIX passwords.
+
+**Service accounts.** A service account authenticates with an API token:
+
+```sh
+LDAP_TOKEN_BIND_DN='dn=token'
+LDAP_USER_FILTER='(&(|(class=account)(class=service_account))(name={username}))'
+```
+
+Entries of class `service_account` bind as `LDAP_TOKEN_BIND_DN` with the
+presented secret, and the identity returned by the LDAP `WhoAmI` operation must
+match the searched entry, otherwise the request is `401`. A token can
+therefore never claim another account. The search service account needs read
+access to every account type you authenticate (for Kanidm, grant it read
+privileges for people and service accounts).
+
+When both settings are present, person entries use the template and service
+accounts use the token bind.
 
 ## TLS policy
 

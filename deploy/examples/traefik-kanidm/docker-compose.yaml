@@ -49,7 +49,12 @@ services:
       LDAP_BASE_DN: "dc=idm,dc=example,dc=com"
       LDAP_USERNAME_ATTRIBUTE: "name"
       LDAP_FULLNAME_ATTRIBUTE: "displayname"
-      LDAP_USER_FILTER: "(&(class=account)(name={username}))"
+      LDAP_USER_FILTER: "(&(|(class=account)(class=service_account))(name={username}))"
+      # Application passwords bind as an application-scoped DN; leave empty
+      # to bind as the person DN (POSIX password).
+      LDAP_USER_DN_TEMPLATE: "user={username},app=ldap-auth,dc=idm,dc=example,dc=com"
+      # Service accounts bind as this DN with their API token.
+      LDAP_TOKEN_BIND_DN: "dn=token"
       # Only members of this group get through; verify the group DN against
       # your directory before relying on it.
       LDAP_AUTHORIZATION_FILTER: "(memberof=spn=vpn-users@idm.example.com,dc=idm,dc=example,dc=com)"

@@ -227,7 +227,9 @@ config:
   LDAP_BASE_DN: dc=idm,dc=example,dc=com
   LDAP_USERNAME_ATTRIBUTE: name
   LDAP_FULLNAME_ATTRIBUTE: displayname
-  LDAP_USER_FILTER: (&(class=account)(name={username}))
+  LDAP_USER_FILTER: (&(|(class=account)(class=service_account))(name={username}))
+  LDAP_USER_DN_TEMPLATE: user={username},app=ldap-auth,dc=idm,dc=example,dc=com
+  LDAP_TOKEN_BIND_DN: dn=token
   LDAP_AUTHORIZATION_FILTER: (memberof=spn=vpn-users@idm.example.com,dc=idm,dc=example,dc=com)
 existingSecret: ldap-auth-service-bind
 ```

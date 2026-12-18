@@ -63,6 +63,10 @@ config:
   LDAP_USERNAME_ATTRIBUTE: "uid"
   LDAP_FULLNAME_ATTRIBUTE: "cn"
   LDAP_AUTHORIZATION_FILTER: ""
+  # Application passwords (Kanidm): bind persons as an application-scoped DN.
+  LDAP_USER_DN_TEMPLATE: ""
+  # Service accounts: bind this DN with the presented API token.
+  LDAP_TOKEN_BIND_DN: ""
   LDAP_REFERRALS: "false"
   LDAP_DIAL_TIMEOUT: "5s"
   LDAP_REQUEST_TIMEOUT: "10s"
