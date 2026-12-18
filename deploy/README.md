@@ -8,11 +8,12 @@ tasks.
 
 The release pipeline is in place: pushing a `v*` tag builds and pushes the
 multi-arch image, signs it, packages and pushes the chart, and creates a GitHub
-release. No image or chart has been published yet; the first release is cut by
-pushing the first tag. Cut a release only after the release gates have passed
-on the commit being tagged: the `Integration` workflow (including its
-`kanidm` job) and the `Kind E2E` workflow. The release workflow runs the
-Kanidm tier itself before publishing.
+release. `v0.1.0` is published (image `ghcr.io/jenserat/ldap-auth-service:0.1.0`,
+chart `oci://ghcr.io/jenserat/charts/ldap-auth-service:0.1.0`, both public
+packages). Cut a release only after the release gates have passed on the commit
+being tagged: the `Integration` workflow (including its `kanidm` job) and the
+`Kind E2E` workflow. The release workflow runs the Kanidm tier itself before
+publishing.
 
 ## Release process
 
@@ -69,6 +70,23 @@ protected: the release workflow refuses to move a published tag, and tag
 protection enforces the same rule in Git. A `release` environment with
 required reviewers is recommended. Keyless signing needs no
 `COSIGN_KEY`/`COSIGN_PASSWORD`.
+
+### Recovering from a failed release
+
+A tag is never moved. If the workflow fails after artifacts were already
+pushed (as in the first `v0.1.0` attempt, where the SBOM step could not
+download syft):
+
+1. Fix the workflow on `main` and merge it.
+2. Delete the orphaned GHCR versions for that tag. GitHub refuses to delete the
+   last tagged version, so either delete the whole package (fine if it only
+   contains the failed release) or use a token with `delete:packages` and
+   delete the version.
+3. Either cut the next patch tag, or - to reuse the version - temporarily add an
+   admin bypass to the tag ruleset, delete and re-push the tag at the fixed
+   commit, and remove the bypass afterwards. The retry of `v0.1.0` succeeded
+   this way.
+4. Watch the new run and verify the signatures (see above).
 
 ### Dry run and scan locally
 
