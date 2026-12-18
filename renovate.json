@@ -33,6 +33,13 @@
       "pinDigests": true
     },
     {
+      "description": "Pin test image references to digests",
+      "matchFileNames": [
+        "test/integration/images.env"
+      ],
+      "pinDigests": true
+    },
+    {
       "description": "Automerge non-major updates once CI passes",
       "matchUpdateTypes": [
         "minor",

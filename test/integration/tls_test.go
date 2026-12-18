@@ -9,10 +9,9 @@ import (
 	"testing"
 )
 
-// TestTLS covers LDAPS/StartTLS trust decisions. They depend on the real LDAP
-// client and are skipped today.
+// TestTLS covers LDAPS/StartTLS trust decisions.
+// They exercise the real LDAP client.
 func TestTLS(t *testing.T) {
-	requireRealLDAP(t)
 
 	nw := newNetwork(t)
 	fixture := startLDAP(t, nw)

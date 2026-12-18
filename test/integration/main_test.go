@@ -44,10 +44,6 @@ const (
 	serviceBindDN       = "cn=svc,dc=example,dc=com"
 	serviceBindPassword = "svcpassword"
 	authorizationFilter = "(memberOf=cn=vpn-users,ou=groups,dc=example,dc=com)"
-
-	// skipRealClient marks cases that need the real LDAP client, which is
-	// implemented in a parallel track.
-	skipRealClient = "requires the real LDAP client (parallel track)"
 )
 
 type testEnvironment struct {
@@ -162,13 +158,16 @@ func image(t *testing.T, key string) string {
 }
 
 func dockerBuild(tag, contextDir, dockerfile string, buildArgs map[string]string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
 	args := []string{"build", "-t", tag, "-f", filepath.Join(contextDir, dockerfile)}
 	for key, value := range buildArgs {
 		args = append(args, "--build-arg", key+"="+value)
 	}
 	args = append(args, contextDir)
 
-	cmd := exec.Command("docker", args...)
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s: %w\n%s", strings.Join(cmd.Args, " "), err, output)
@@ -555,10 +554,4 @@ func containerLogs(t *testing.T, container testcontainers.Container) string {
 		t.Fatalf("reading container logs: %v", err)
 	}
 	return string(data)
-}
-
-// requireRealLDAP skips a case that depends on the real LDAP client.
-func requireRealLDAP(t *testing.T) {
-	t.Helper()
-	t.Skip(skipRealClient)
 }

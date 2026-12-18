@@ -29,7 +29,6 @@ func TestForwardAuth(t *testing.T) {
 	})
 
 	t.Run("valid credentials reach whoami with identity headers", func(t *testing.T) {
-		requireRealLDAP(t)
 
 		resp := getWithBasicAuth(t, base+"/", "alice", "alicepassword")
 		requireStatus(t, resp, http.StatusOK)
@@ -45,21 +44,18 @@ func TestForwardAuth(t *testing.T) {
 	})
 
 	t.Run("wrong password is rejected", func(t *testing.T) {
-		requireRealLDAP(t)
 
 		resp := getWithBasicAuth(t, base+"/", "alice", "wrong-password")
 		requireStatus(t, resp, http.StatusUnauthorized)
 	})
 
 	t.Run("valid user outside the vpn group is forbidden", func(t *testing.T) {
-		requireRealLDAP(t)
 
 		resp := getWithBasicAuth(t, base+"/", "bob", "bobpassword")
 		requireStatus(t, resp, http.StatusForbidden)
 	})
 
 	t.Run("crlf full name is not forwarded", func(t *testing.T) {
-		requireRealLDAP(t)
 
 		resp := getWithBasicAuth(t, base+"/", "crlf", "crlfpassword")
 		requireStatus(t, resp, http.StatusOK)

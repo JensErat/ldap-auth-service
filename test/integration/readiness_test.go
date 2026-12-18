@@ -11,7 +11,7 @@ import (
 )
 
 // TestReadiness covers the /readyz transition when the directory goes away.
-// The "reachable" case needs the real LDAP client and is skipped today.
+// Both directions of the readiness transition are covered.
 func TestReadiness(t *testing.T) {
 	nw := newNetwork(t)
 	fixture := startLDAP(t, nw)
@@ -19,7 +19,6 @@ func TestReadiness(t *testing.T) {
 	public := containerURL(t, auth, "8080/tcp")
 
 	t.Run("ldap reachable", func(t *testing.T) {
-		requireRealLDAP(t)
 		requireEventuallyStatus(t, public+"/readyz", http.StatusOK, 15*time.Second)
 	})
 

@@ -32,5 +32,8 @@ jobs:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Vet integration-tagged code
+        run: go vet -tags integration ./...
+
       - name: Run integration tests
         run: task test:integration
