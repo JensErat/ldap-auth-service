@@ -246,9 +246,25 @@ jobs:
           echo "wrong password -> ${code}"
           test "${code}" = "401"
 
-          code=$(curl -s -o /tmp/body -w '%{http_code}' -u alice:alicepassword "${base}/")
+          # This is the first request that reaches the whoami backend: the
+          # 401 paths above stop at the forwardAuth middleware. Traefik's
+          # Kubernetes provider can still be propagating the just-created
+          # whoami Service endpoints, which surfaces as a 503 "no server
+          # available" even though the auth decision was 200. Bound that
+          # race instead of asserting the first attempt.
+          code=""
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /tmp/body -w '%{http_code}' -u alice:alicepassword "${base}/")
+            if [ "${code}" = "200" ]; then break; fi
+            echo "valid credentials -> ${code} (attempt ${attempt}/30), retrying"
+            sleep 1
+          done
           echo "valid credentials -> ${code}"
-          test "${code}" = "200"
+          if [ "${code}" != "200" ]; then
+            echo "last response body:"
+            cat /tmp/body || true
+            exit 1
+          fi
           cat /tmp/body
           grep -q 'X-Auth-User: alice' /tmp/body
 
