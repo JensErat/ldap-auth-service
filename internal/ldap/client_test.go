@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package ldap
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jimlambrt/gldap"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/JensErat/ldap-auth-service/internal/config"
+	"github.com/JensErat/ldap-auth-service/internal/metrics"
+)
+
+const (
+	baseDN    = "dc=example,dc=com"
+	svcDN     = "cn=svc," + baseDN
+	svcPass   = "svcpassword"
+	aliceDN   = "uid=alice,ou=people," + baseDN
+	alicePass = "alicepassword"
+	bobDN     = "uid=bob,ou=people," + baseDN
+	bobPass   = "bobpassword"
+)
+
+type bindAttempt struct {
+	dn       string
+	password string
+}
+
+type searchRecord struct {
+	baseDN       string
+	filter       string
+	connectionID int
+}
+
+type directoryState struct {
+	mu            sync.Mutex
+	bindAttempts  []bindAttempt
+	searchRecords []searchRecord
+}
+
+func (d *directoryState) binds() []bindAttempt {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]bindAttempt(nil), d.bindAttempts...)
+}
+
+func (d *directoryState) searches() []searchRecord {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]searchRecord(nil), d.searchRecords...)
+}
+
+func (d *directoryState) handleBind(w *gldap.ResponseWriter, r *gldap.Request) {
+	msg, err := r.GetSimpleBindMessage()
+	resp := r.NewBindResponse()
+	if err != nil {
+		resp.SetResultCode(gldap.ResultInvalidCredentials)
+		_ = w.Write(resp)
+		return
+	}
+
+	d.mu.Lock()
+	d.bindAttempts = append(d.bindAttempts, bindAttempt{dn: msg.UserName, password: string(msg.Password)})
+	d.mu.Unlock()
+
+	switch {
+	case msg.UserName == svcDN && string(msg.Password) == svcPass:
+		resp.SetResultCode(gldap.ResultSuccess)
+	case msg.UserName == aliceDN && string(msg.Password) == alicePass:
+		resp.SetResultCode(gldap.ResultSuccess)
+	case msg.UserName == bobDN && string(msg.Password) == bobPass:
+		resp.SetResultCode(gldap.ResultSuccess)
+	default:
+		resp.SetResultCode(gldap.ResultInvalidCredentials)
+	}
+	_ = w.Write(resp)
+}
+
+func (d *directoryState) handleSearch(w *gldap.ResponseWriter, r *gldap.Request) {
+	msg, err := r.GetSearchMessage()
+	if err != nil {
+		_ = w.Write(r.NewSearchDoneResponse(gldap.WithResponseCode(gldap.ResultOperationsError)))
+		return
+	}
+
+	d.mu.Lock()
+	d.searchRecords = append(d.searchRecords, searchRecord{
+		baseDN:       msg.BaseDN,
+		filter:       msg.Filter,
+		connectionID: r.ConnectionID(),
+	})
+	d.mu.Unlock()
+
+	done := func() {
+		_ = w.Write(r.NewSearchDoneResponse(gldap.WithResponseCode(gldap.ResultSuccess)))
+	}
+
+	switch {
+	case msg.Filter == "(objectClass=*)":
+		// Readiness probe against the base DN.
+		done()
+	case strings.HasPrefix(msg.BaseDN, "uid="):
+		// Authorization search, base-scoped on the user's own entry.
+		if strings.Contains(msg.Filter, "authorizedService=vpn") {
+			_ = w.Write(r.NewSearchResponseEntry(msg.BaseDN, gldap.WithAttributes(map[string][]string{
+				"authorizedService": {"vpn"},
+			})))
+		}
+		done()
+	case strings.Contains(msg.Filter, "uid=alice"):
+		_ = w.Write(r.NewSearchResponseEntry(aliceDN, gldap.WithAttributes(map[string][]string{
+			"uid": {"alice"},
+			"cn":  {"Alice Example"},
+		})))
+		done()
+	case strings.Contains(msg.Filter, "uid=bob"):
+		_ = w.Write(r.NewSearchResponseEntry(bobDN, gldap.WithAttributes(map[string][]string{
+			"uid": {"bob"},
+			"cn":  {"Bob Example"},
+		})))
+		done()
+	case strings.Contains(msg.Filter, "uid=ambiguous"):
+		_ = w.Write(r.NewSearchResponseEntry("uid=ambiguous1,ou=people,"+baseDN, gldap.WithAttributes(map[string][]string{"uid": {"ambiguous1"}})))
+		_ = w.Write(r.NewSearchResponseEntry("uid=ambiguous2,ou=people,"+baseDN, gldap.WithAttributes(map[string][]string{"uid": {"ambiguous2"}})))
+		done()
+	default:
+		done()
+	}
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	var lc net.ListenConfig
+	listener, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	_ = listener.Close()
+	return addr
+}
+
+func waitForTCP(t *testing.T, addr string) {
+	t.Helper()
+	dialer := &net.Dialer{Timeout: 100 * time.Millisecond}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := dialer.DialContext(context.Background(), "tcp", addr)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("LDAP test server on %s did not start", addr)
+}
+
+func startDirectory(t *testing.T) (string, *directoryState) {
+	t.Helper()
+
+	state := &directoryState{}
+	server, err := gldap.NewServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux, err := gldap.NewMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mux.Bind(state.handleBind); err != nil {
+		t.Fatal(err)
+	}
+	if err := mux.Search(state.handleSearch); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Router(mux); err != nil {
+		t.Fatal(err)
+	}
+
+	addr := freeAddr(t)
+	go func() { _ = server.Run(addr) }()
+	t.Cleanup(func() { _ = server.Stop() })
+	waitForTCP(t, addr)
+
+	return addr, state
+}
+
+func newTestClient(t *testing.T, addr string, mutate func(*config.LDAPConfig)) *Client {
+	t.Helper()
+
+	cfg := config.LDAPConfig{
+		URL:               "ldap://" + addr,
+		AllowPlaintext:    true,
+		BindDN:            svcDN,
+		BindPassword:      svcPass,
+		BaseDN:            baseDN,
+		UserFilter:        "({username_attribute}={username})",
+		UsernameAttribute: "uid",
+		FullNameAttribute: "cn",
+		DialTimeout:       time.Second,
+		RequestTimeout:    2 * time.Second,
+		PoolSize:          2,
+		PoolIdleTimeout:   time.Minute,
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+
+	m := metrics.New(prometheus.NewRegistry(), "test", "test", "go")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client, err := NewClient(cfg, m, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	return client
+}
+
+func TestAuthenticateSuccess(t *testing.T) {
+	addr, state := startDirectory(t)
+	client := newTestClient(t, addr, nil)
+
+	user, err := client.Authenticate(context.Background(), "alice", alicePass)
+	if err != nil {
+		t.Fatalf("Authenticate() error = %v", err)
+	}
+	if user.Username != "alice" || user.FullName != "Alice Example" || user.DN != aliceDN {
+		t.Errorf("Authenticate() = %+v", user)
+	}
+
+	binds := state.binds()
+	if len(binds) != 2 || binds[0].dn != svcDN || binds[1].dn != aliceDN {
+		t.Errorf("bind attempts = %+v, want service bind then user bind", binds)
+	}
+}
+
+func TestAuthenticateWrongPassword(t *testing.T) {
+	addr, _ := startDirectory(t)
+	client := newTestClient(t, addr, nil)
+
+	if _, err := client.Authenticate(context.Background(), "alice", "wrong"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Authenticate() error = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestAuthenticateUnknownUser(t *testing.T) {
+	addr, _ := startDirectory(t)
+	client := newTestClient(t, addr, nil)
+
+	if _, err := client.Authenticate(context.Background(), "nobody", "whatever"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Authenticate() error = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestAuthenticateEmptyPasswordSendsNoBind(t *testing.T) {
+	addr, state := startDirectory(t)
+	client := newTestClient(t, addr, nil)
+
+	if _, err := client.Authenticate(context.Background(), "alice", ""); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Authenticate() error = %v, want ErrInvalidCredentials", err)
+	}
+	if binds := state.binds(); len(binds) != 0 {
+		t.Errorf("bind attempts = %+v, want none", binds)
+	}
+}
+
+func TestAuthenticateEscapesUsername(t *testing.T) {
+	addr, state := startDirectory(t)
+	client := newTestClient(t, addr, nil)
+
+	if _, err := client.Authenticate(context.Background(), `*)(uid=*`, "whatever"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Authenticate() error = %v, want ErrInvalidCredentials", err)
+	}
+
+	searches := state.searches()
+	if len(searches) == 0 {
+		t.Fatal("no search reached the directory")
+	}
+	if want := `(uid=\2a\29\28uid=\2a)`; searches[0].filter != want {
+		t.Errorf("search filter = %q, want %q", searches[0].filter, want)
+	}
+}
+
+func TestAuthenticateAmbiguousUser(t *testing.T) {
+	addr, _ := startDirectory(t)
+	client := newTestClient(t, addr, nil)
+
+	if _, err := client.Authenticate(context.Background(), "ambiguous", "whatever"); !errors.Is(err, ErrAmbiguousUser) {
+		t.Fatalf("Authenticate() error = %v, want ErrAmbiguousUser", err)
+	}
+}
+
+func TestAuthenticateAuthorization(t *testing.T) {
+	addr, _ := startDirectory(t)
+
+	authorized := newTestClient(t, addr, func(cfg *config.LDAPConfig) {
+		cfg.AuthorizationFilter = "(authorizedService=vpn)"
+	})
+	if _, err := authorized.Authenticate(context.Background(), "alice", alicePass); err != nil {
+		t.Fatalf("Authenticate() with matching authorization error = %v", err)
+	}
+
+	denied := newTestClient(t, addr, func(cfg *config.LDAPConfig) {
+		cfg.AuthorizationFilter = "(authorizedService=admin)"
+	})
+	if _, err := denied.Authenticate(context.Background(), "alice", alicePass); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("Authenticate() error = %v, want ErrNotAuthorized", err)
+	}
+}
+
+func TestAuthenticateWrongPasswordSkipsAuthorization(t *testing.T) {
+	addr, state := startDirectory(t)
+	client := newTestClient(t, addr, func(cfg *config.LDAPConfig) {
+		cfg.AuthorizationFilter = "(authorizedService=vpn)"
+	})
+
+	if _, err := client.Authenticate(context.Background(), "alice", "wrong"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Authenticate() error = %v, want ErrInvalidCredentials", err)
+	}
+	for _, record := range state.searches() {
+		if record.baseDN == aliceDN {
+			t.Errorf("authorization search ran despite failed bind: %+v", record)
+		}
+	}
+}
+
+func TestAuthenticateReusesSearchConnection(t *testing.T) {
+	addr, state := startDirectory(t)
+	client := newTestClient(t, addr, nil)
+
+	for range 2 {
+		if _, err := client.Authenticate(context.Background(), "alice", alicePass); err != nil {
+			t.Fatalf("Authenticate() error = %v", err)
+		}
+	}
+
+	searches := state.searches()
+	if len(searches) != 2 {
+		t.Fatalf("searches = %d, want 2", len(searches))
+	}
+	if searches[0].connectionID != searches[1].connectionID {
+		t.Errorf("search connections = %d then %d, want reuse", searches[0].connectionID, searches[1].connectionID)
+	}
+}
+
+func TestAuthenticateUnavailable(t *testing.T) {
+	client := newTestClient(t, freeAddr(t), nil)
+
+	if _, err := client.Authenticate(context.Background(), "alice", alicePass); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Authenticate() error = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestReady(t *testing.T) {
+	addr, state := startDirectory(t)
+	client := newTestClient(t, addr, nil)
+
+	if err := client.Ready(context.Background()); err != nil {
+		t.Fatalf("Ready() error = %v", err)
+	}
+	searches := state.searches()
+	if len(searches) != 1 || searches[0].filter != "(objectClass=*)" {
+		t.Errorf("readiness searches = %+v", searches)
+	}
+
+	unavailable := newTestClient(t, freeAddr(t), nil)
+	if err := unavailable.Ready(context.Background()); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Ready() error = %v, want ErrUnavailable", err)
+	}
+}

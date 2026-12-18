@@ -82,7 +82,11 @@ func serve() error {
 		cfg.LDAP.AuthorizationFilter != "",
 	)
 
-	authenticator := ldap.Unimplemented{}
+	authenticator, err := ldap.NewClient(cfg.LDAP, m, logger)
+	if err != nil {
+		return err
+	}
+	defer authenticator.Close()
 	server := httpapi.NewServer(cfg, authenticator, m, metrics.Handler(registry), logger)
 
 	httpServer := &http.Server{
