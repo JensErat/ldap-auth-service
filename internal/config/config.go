@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package config loads and validates the service configuration.
 package config
 
@@ -319,7 +321,10 @@ func validateRealm(realm string) error {
 	return nil
 }
 
-var placeholderPattern = regexp.MustCompile(`\{[a-z_]+\}`)
+// Unknown placeholders are rejected at startup so typos fail loudly instead
+// of silently matching nothing. Literal braces in filter values must be
+// escaped as \7b / \7d (RFC 4515).
+var placeholderPattern = regexp.MustCompile(`\{[a-zA-Z0-9_]{1,64}\}`)
 
 func validateFilter(name, template, usernameAttribute, fullNameAttribute string) error {
 	rendered := renderTemplate(template, usernameAttribute, fullNameAttribute)

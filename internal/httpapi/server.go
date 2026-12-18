@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package httpapi implements the forward-auth HTTP interface.
 package httpapi
 

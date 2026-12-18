@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package metrics defines the Prometheus instrumentation of the service.
 package metrics
 

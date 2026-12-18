@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package httpapi
 
 import (
@@ -26,7 +28,12 @@ func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
 
 	s.metrics.Inflight.Inc()
 	defer s.metrics.Inflight.Dec()
-	defer func() { s.metrics.ObserveAuth(result, time.Since(start)) }()
+	defer func() {
+		s.metrics.ObserveAuth(result, time.Since(start))
+		if out := outcomeFromContext(r.Context()); out != nil {
+			out.result = result
+		}
+	}()
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -56,6 +63,10 @@ func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
 		default:
 			result = metrics.ResultInternalError
 			s.logger.ErrorContext(r.Context(), "authentication failed",
+				"reason", "internal error",
+				"request_id", requestIDFromContext(r.Context()),
+			)
+			s.logger.DebugContext(r.Context(), "authentication error detail",
 				"error", err,
 				"request_id", requestIDFromContext(r.Context()),
 			)

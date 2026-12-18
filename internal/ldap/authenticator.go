@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package ldap defines the authentication contract used by the HTTP layer.
 package ldap
 

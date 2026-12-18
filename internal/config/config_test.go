@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package config
 
 import (
@@ -187,5 +189,23 @@ func TestRenderAuthorizationFilter(t *testing.T) {
 	got := l.RenderAuthorizationFilter("user")
 	if want := "(memberOf=cn=admins,dc=example,dc=com)"; got != want {
 		t.Errorf("RenderAuthorizationFilter() = %q, want %q", got, want)
+	}
+}
+
+func TestLoadRejectsNonLowercasePlaceholder(t *testing.T) {
+	for _, filter := range []string{"(uid={username}{User})", "(uid={username}{user2})"} {
+		_, err := load(lookupFrom(minimalEnv(map[string]string{"LDAP_USER_FILTER": filter})))
+		if err == nil || !strings.Contains(err.Error(), "unknown placeholder") {
+			t.Fatalf("load(%q) error = %v, want unknown placeholder", filter, err)
+		}
+	}
+}
+
+func TestLoadAllowsEscapedLiteralBraces(t *testing.T) {
+	_, err := load(lookupFrom(minimalEnv(map[string]string{
+		"LDAP_USER_FILTER": `(&(uid={username})(cn=\7bliteral\7d))`,
+	})))
+	if err != nil {
+		t.Fatalf("load() error = %v, want escaped braces to be accepted", err)
 	}
 }

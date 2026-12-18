@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Command ldap-auth-service authenticates HTTP Basic credentials against LDAP
 // for reverse proxies using forward authentication.
 package main
@@ -59,6 +61,16 @@ func serve() error {
 	logger, err := logging.New(cfg.LogLevel, cfg.LogFormat, os.Stdout)
 	if err != nil {
 		return err
+	}
+
+	if cfg.LDAP.InsecureSkipVerify {
+		logger.Warn("LDAP TLS certificate verification is disabled", "setting", "LDAP_INSECURE_SKIP_VERIFY")
+	}
+	if cfg.RateLimitRPS > 0 {
+		logger.Warn("in-process rate limiting is not enforced yet; use Traefik rate limiting", "setting", "RATE_LIMIT_RPS")
+	}
+	if len(cfg.TrustedProxies) > 0 {
+		logger.Warn("proxy header handling is not implemented yet; TRUSTED_PROXIES has no effect", "setting", "TRUSTED_PROXIES")
 	}
 
 	registry := metrics.NewRegistry()
