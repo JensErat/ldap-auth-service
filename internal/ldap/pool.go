@@ -19,92 +19,122 @@ type pooledConn struct {
 	since time.Time
 }
 
-// pool keeps service-bound LDAP connections for reuse. A slot is held for
-// every connection handed out, so at most size connections exist at once.
+// pool keeps service-bound LDAP connections for reuse. open counts all
+// connections owned by the pool (idle and checked out) and is capped at max.
+//
+// Acquire-time validation only detects client-side closes and idle expiry; it
+// cannot see a connection the server has closed or one that failed
+// mid-operation. Callers therefore close a connection after a transport error
+// so that put discards it.
 type pool struct {
 	dial        func(context.Context) (*goldap.Conn, error)
 	idleTimeout time.Duration
-	idle        chan *pooledConn
-	slots       chan struct{}
-	closed      chan struct{}
-	closeOnce   sync.Once
+	max         int
+
+	mu     sync.Mutex
+	idle   []*pooledConn
+	open   int
+	closed bool
+	wake   chan struct{}
+	done   chan struct{}
 }
 
 func newPool(size int, idleTimeout time.Duration, dial func(context.Context) (*goldap.Conn, error)) *pool {
 	return &pool{
 		dial:        dial,
 		idleTimeout: idleTimeout,
-		idle:        make(chan *pooledConn, size),
-		slots:       make(chan struct{}, size),
-		closed:      make(chan struct{}),
+		max:         size,
+		wake:        make(chan struct{}),
+		done:        make(chan struct{}),
 	}
 }
 
 func (p *pool) get(ctx context.Context) (*goldap.Conn, error) {
-	select {
-	case p.slots <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-p.closed:
-		return nil, ErrPoolClosed
-	}
-
-	select {
-	case pc := <-p.idle:
-		if time.Since(pc.since) < p.idleTimeout && !pc.conn.IsClosing() {
-			return pc.conn, nil
+	for {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, ErrPoolClosed
 		}
-		_ = pc.conn.Close()
-	case <-p.closed:
-		<-p.slots
-		return nil, ErrPoolClosed
-	default:
-	}
 
-	conn, err := p.dial(ctx)
-	if err != nil {
-		<-p.slots
-		return nil, err
+		for len(p.idle) > 0 {
+			last := len(p.idle) - 1
+			pc := p.idle[last]
+			p.idle = p.idle[:last]
+			if time.Since(pc.since) < p.idleTimeout && !pc.conn.IsClosing() {
+				p.mu.Unlock()
+				return pc.conn, nil
+			}
+			_ = pc.conn.Close()
+			p.open--
+		}
+
+		if p.open < p.max {
+			p.open++
+			p.mu.Unlock()
+
+			conn, err := p.dial(ctx)
+			if err != nil {
+				p.mu.Lock()
+				p.open--
+				p.signalLocked()
+				p.mu.Unlock()
+				return nil, err
+			}
+			return conn, nil
+		}
+
+		wake := p.wake
+		p.mu.Unlock()
+
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-p.done:
+			return nil, ErrPoolClosed
+		}
 	}
-	return conn, nil
 }
 
 func (p *pool) put(conn *goldap.Conn) {
 	if conn == nil {
-		<-p.slots
-		return
-	}
-	if conn.IsClosing() {
-		_ = conn.Close()
-		<-p.slots
 		return
 	}
 
-	select {
-	case <-p.closed:
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed || conn.IsClosing() {
 		_ = conn.Close()
-		<-p.slots
+		p.open--
+		p.signalLocked()
 		return
-	default:
 	}
 
-	select {
-	case p.idle <- &pooledConn{conn: conn, since: time.Now()}:
-	default:
-		_ = conn.Close()
-		<-p.slots
-	}
+	p.idle = append(p.idle, &pooledConn{conn: conn, since: time.Now()})
+	p.signalLocked()
 }
 
 func (p *pool) close() {
-	p.closeOnce.Do(func() { close(p.closed) })
-	for {
-		select {
-		case pc := <-p.idle:
-			_ = pc.conn.Close()
-			<-p.slots
-		default:
-			return
-		}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed {
+		return
 	}
+	p.closed = true
+	for _, pc := range p.idle {
+		_ = pc.conn.Close()
+		p.open--
+	}
+	p.idle = nil
+	close(p.done)
+	p.signalLocked()
+}
+
+// signalLocked wakes all waiters. Callers must hold p.mu.
+func (p *pool) signalLocked() {
+	close(p.wake)
+	p.wake = make(chan struct{})
 }

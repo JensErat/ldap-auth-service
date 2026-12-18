@@ -118,6 +118,7 @@ func (c *Client) Ready(ctx context.Context) error {
 	start := time.Now()
 	if _, err := conn.Search(req); err != nil {
 		c.metrics.ObserveLDAPOperation("search", resultLabel(err), time.Since(start))
+		_ = conn.Close() // the deferred put discards a closed connection
 		return c.fail(ctx, "readiness search", ErrUnavailable, err)
 	}
 	c.metrics.ObserveLDAPOperation("search", metrics.LDAPResultSuccess, time.Since(start))
@@ -141,9 +142,15 @@ func (c *Client) findUser(ctx context.Context, conn *goldap.Conn, username strin
 	res, err := conn.Search(req)
 	if err != nil {
 		c.metrics.ObserveLDAPOperation("search", resultLabel(err), time.Since(start))
-		if goldap.IsErrorWithCode(err, goldap.LDAPResultSizeLimitExceeded) {
+		switch {
+		case goldap.IsErrorWithCode(err, goldap.LDAPResultSizeLimitExceeded):
 			return User{}, ErrAmbiguousUser
+		case goldap.IsErrorWithCode(err, goldap.LDAPResultReferral):
+			// A referral-only response is a fail-closed "no match"; the
+			// connection itself is healthy and stays in the pool.
+			return User{}, ErrInvalidCredentials
 		}
+		_ = conn.Close() // the deferred put discards a closed connection
 		return User{}, c.fail(ctx, "search user", ErrUnavailable, err)
 	}
 	c.metrics.ObserveLDAPOperation("search", metrics.LDAPResultSuccess, time.Since(start))
@@ -208,6 +215,7 @@ func (c *Client) authorize(ctx context.Context, conn *goldap.Conn, username, dn 
 	res, err := conn.Search(req)
 	if err != nil {
 		c.metrics.ObserveLDAPOperation("search", resultLabel(err), time.Since(start))
+		_ = conn.Close() // the deferred put discards a closed connection
 		return c.fail(ctx, "authorization search", ErrUnavailable, err)
 	}
 	c.metrics.ObserveLDAPOperation("search", metrics.LDAPResultSuccess, time.Since(start))

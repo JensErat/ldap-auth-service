@@ -64,11 +64,15 @@ type LDAPConfig struct {
 	UsernameAttribute   string
 	FullNameAttribute   string
 	AuthorizationFilter string
-	Referrals           bool
-	DialTimeout         time.Duration
-	RequestTimeout      time.Duration
-	PoolSize            int
-	PoolIdleTimeout     time.Duration
+	// Referrals is accepted for forward compatibility; go-ldap does not chase
+	// referrals, so they are never followed (the fail-closed default).
+	Referrals      bool
+	DialTimeout    time.Duration
+	RequestTimeout time.Duration
+	// PoolSize also caps concurrent /auth requests: a search connection is
+	// held for the whole authentication.
+	PoolSize        int
+	PoolIdleTimeout time.Duration
 }
 
 type lookupFunc func(string) (string, bool)
