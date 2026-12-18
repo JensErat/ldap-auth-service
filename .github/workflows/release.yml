@@ -197,14 +197,15 @@ jobs:
           test -n "${digest}" -a "${digest}" != "null"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
+      # Trivy is already set up and pinned; using it avoids downloading a
+      # second scanner (the first v0.1.0 attempt failed fetching syft).
       - name: Generate SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          image: ${{ env.IMAGE }}@${{ steps.image.outputs.digest }}
-          format: spdx-json
-          output-file: dist/sbom.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
+        run: |
+          trivy image \
+            --format spdx-json \
+            --output dist/sbom.spdx.json \
+            --platform linux/amd64 \
+            "${IMAGE}@${{ steps.image.outputs.digest }}"
 
       - name: Attest SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
