@@ -101,6 +101,10 @@ func (d *directoryState) handleBind(w *gldap.ResponseWriter, r *gldap.Request) {
 		resp.SetResultCode(gldap.ResultSuccess)
 	case msg.UserName == bobDN && string(msg.Password) == bobPass:
 		resp.SetResultCode(gldap.ResultSuccess)
+	case msg.UserName == appDN && string(msg.Password) == appPass:
+		resp.SetResultCode(gldap.ResultSuccess)
+	case msg.UserName == "dn=token" && string(msg.Password) == saToken:
+		resp.SetResultCode(gldap.ResultSuccess)
 	default:
 		resp.SetResultCode(gldap.ResultInvalidCredentials)
 	}
@@ -152,6 +156,13 @@ func (d *directoryState) handleSearch(w *gldap.ResponseWriter, r *gldap.Request)
 		_ = w.Write(r.NewSearchResponseEntry(bobDN, gldap.WithAttributes(map[string][]string{
 			"uid": {"bob"},
 			"cn":  {"Bob Example"},
+		})))
+		done()
+	case strings.Contains(msg.Filter, "uid=machine"):
+		_ = w.Write(r.NewSearchResponseEntry(machineDN, gldap.WithAttributes(map[string][]string{
+			"uid":         {"machine"},
+			"cn":          {"Machine Account"},
+			"objectClass": {"top", "service_account"},
 		})))
 		done()
 	case strings.Contains(msg.Filter, "uid=ambiguous"):
@@ -565,5 +576,108 @@ func TestResultLabel(t *testing.T) {
 				t.Errorf("resultLabel(%v) = %q, want %q", tt.err, got, tt.want)
 			}
 		})
+	}
+}
+
+const (
+	appDN     = "user=alice,app=ldap-auth," + baseDN
+	appPass   = "apppassword"
+	machineDN = "uid=machine,ou=services," + baseDN
+	saToken   = "sa-token"
+)
+
+func TestAuthenticateApplicationPassword(t *testing.T) {
+	addr, state := startDirectory(t)
+	client := newTestClient(t, addr, func(cfg *config.LDAPConfig) {
+		cfg.UserDNTemplate = "user={username},app=ldap-auth," + baseDN
+	})
+
+	if _, err := client.Authenticate(context.Background(), "alice", appPass); err != nil {
+		t.Fatalf("Authenticate() error = %v", err)
+	}
+	binds := state.binds()
+	if last := binds[len(binds)-1]; last.dn != appDN {
+		t.Errorf("user bind DN = %q, want %q", last.dn, appDN)
+	}
+
+	if _, err := client.Authenticate(context.Background(), "alice", "wrong"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("Authenticate() error = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestAuthenticateServiceAccountToken(t *testing.T) {
+	addr, state := startDirectory(t)
+	client := newTestClient(t, addr, func(cfg *config.LDAPConfig) {
+		cfg.TokenBindDN = "dn=token"
+	})
+	client.whoami = func(*goldap.Conn) (string, error) { return "dn:" + machineDN, nil }
+
+	if _, err := client.Authenticate(context.Background(), "machine", saToken); err != nil {
+		t.Fatalf("Authenticate() error = %v", err)
+	}
+
+	binds := state.binds()
+	last := binds[len(binds)-1]
+	if last.dn != "dn=token" || last.password != saToken {
+		t.Errorf("last bind = %+v, want the token bind", last)
+	}
+	for _, attempt := range binds {
+		if attempt.dn == machineDN {
+			t.Errorf("bound as the service account DN: %+v", attempt)
+		}
+	}
+}
+
+func TestAuthenticateServiceAccountIdentityMismatch(t *testing.T) {
+	addr, _ := startDirectory(t)
+	client := newTestClient(t, addr, func(cfg *config.LDAPConfig) { cfg.TokenBindDN = "dn=token" })
+	client.whoami = func(*goldap.Conn) (string, error) { return "dn:uid=other," + baseDN, nil }
+
+	if _, err := client.Authenticate(context.Background(), "machine", saToken); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Authenticate() error = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestAuthenticateServiceAccountWhoAmIError(t *testing.T) {
+	addr, _ := startDirectory(t)
+	client := newTestClient(t, addr, func(cfg *config.LDAPConfig) { cfg.TokenBindDN = "dn=token" })
+	client.whoami = func(*goldap.Conn) (string, error) { return "", errors.New("unsupported") }
+
+	if _, err := client.Authenticate(context.Background(), "machine", saToken); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Authenticate() error = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestAuthenticateServiceAccountWrongToken(t *testing.T) {
+	addr, _ := startDirectory(t)
+	client := newTestClient(t, addr, func(cfg *config.LDAPConfig) { cfg.TokenBindDN = "dn=token" })
+	client.whoami = func(*goldap.Conn) (string, error) { return "dn:" + machineDN, nil }
+
+	if _, err := client.Authenticate(context.Background(), "machine", "wrong-token"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Authenticate() error = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestIdentityMatches(t *testing.T) {
+	entry := directoryEntry{User: User{Username: "machine", DN: machineDN}}
+
+	tests := []struct {
+		authzID string
+		want    bool
+	}{
+		{"dn:" + machineDN, true},
+		{machineDN, true},
+		{"dn:" + strings.ToUpper(machineDN), true},
+		{"u:machine@idm.example.com", true},
+		{"u: machine@idm.example.com", true},
+		{"u:machine", true},
+		{"dn:uid=other," + baseDN, false},
+		{"u:someone@idm.example.com", false},
+		{"garbage", false},
+	}
+	for _, tt := range tests {
+		if got := identityMatches(tt.authzID, entry); got != tt.want {
+			t.Errorf("identityMatches(%q) = %v, want %v", tt.authzID, got, tt.want)
+		}
 	}
 }

@@ -209,3 +209,36 @@ func TestLoadAllowsEscapedLiteralBraces(t *testing.T) {
 		t.Fatalf("load() error = %v, want escaped braces to be accepted", err)
 	}
 }
+
+func TestRenderUserDNTemplate(t *testing.T) {
+	l := LDAPConfig{}
+	if got := l.RenderUserDNTemplate("alice"); got != "" {
+		t.Errorf("RenderUserDNTemplate() without template = %q, want empty", got)
+	}
+
+	l.UserDNTemplate = "user={username},app=ldap-auth,dc=example,dc=com"
+	if got, want := l.RenderUserDNTemplate("alice"), "user=alice,app=ldap-auth,dc=example,dc=com"; got != want {
+		t.Errorf("RenderUserDNTemplate() = %q, want %q", got, want)
+	}
+
+	if got := l.RenderUserDNTemplate("ali,ce"); !strings.Contains(got, `ali\,ce`) {
+		t.Errorf("RenderUserDNTemplate() = %q, want the comma escaped", got)
+	}
+}
+
+func TestLoadRejectsBadDNTemplate(t *testing.T) {
+	for _, template := range []string{
+		"user=alice,dc=example,dc=com",
+		"user={User},dc=example,dc=com",
+		"={username},dc=example,dc=com",
+	} {
+		_, err := load(lookupFrom(minimalEnv(map[string]string{"LDAP_USER_DN_TEMPLATE": template})))
+		if err == nil {
+			t.Fatalf("load(%q) error = nil, want error", template)
+		}
+	}
+
+	if _, err := load(lookupFrom(minimalEnv(map[string]string{"LDAP_TOKEN_BIND_DN": "not a dn"}))); err == nil {
+		t.Fatal("load() with an invalid LDAP_TOKEN_BIND_DN error = nil, want error")
+	}
+}

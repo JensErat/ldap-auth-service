@@ -64,6 +64,15 @@ type LDAPConfig struct {
 	UsernameAttribute   string
 	FullNameAttribute   string
 	AuthorizationFilter string
+	// UserDNTemplate, when set, is the DN used to bind a person instead of the
+	// DN found by the user search. It must contain {username}, which is
+	// escaped as a DN component. This is how Kanidm application passwords are
+	// bound (e.g. user={username},app=ldap-auth,dc=example,dc=com).
+	UserDNTemplate string
+	// TokenBindDN, when set, enables service-account authentication: the
+	// entry is bound as this DN with the presented secret, and the identity
+	// returned by WhoAmI must match the searched entry. Kanidm uses dn=token.
+	TokenBindDN string
 	// Referrals is accepted for forward compatibility; go-ldap does not chase
 	// referrals, so they are never followed (the fail-closed default).
 	Referrals      bool
@@ -131,6 +140,8 @@ func load(lookup lookupFunc) (Config, error) {
 	p.str("LDAP_USERNAME_ATTRIBUTE", &cfg.LDAP.UsernameAttribute)
 	p.str("LDAP_FULLNAME_ATTRIBUTE", &cfg.LDAP.FullNameAttribute)
 	p.str("LDAP_AUTHORIZATION_FILTER", &cfg.LDAP.AuthorizationFilter)
+	p.str("LDAP_USER_DN_TEMPLATE", &cfg.LDAP.UserDNTemplate)
+	p.str("LDAP_TOKEN_BIND_DN", &cfg.LDAP.TokenBindDN)
 	p.boolean("LDAP_REFERRALS", &cfg.LDAP.Referrals)
 	p.duration("LDAP_DIAL_TIMEOUT", &cfg.LDAP.DialTimeout)
 	p.duration("LDAP_REQUEST_TIMEOUT", &cfg.LDAP.RequestTimeout)
@@ -235,6 +246,16 @@ func (l LDAPConfig) Validate() error {
 			errs = append(errs, err)
 		}
 	}
+	if l.UserDNTemplate != "" {
+		if err := validateDNTemplate("LDAP_USER_DN_TEMPLATE", l.UserDNTemplate); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if l.TokenBindDN != "" {
+		if _, err := ldap.ParseDN(l.TokenBindDN); err != nil {
+			errs = append(errs, fmt.Errorf("LDAP_TOKEN_BIND_DN is not a valid DN: %w", err))
+		}
+	}
 
 	if l.DialTimeout <= 0 {
 		errs = append(errs, errors.New("LDAP_DIAL_TIMEOUT must be positive"))
@@ -280,6 +301,16 @@ func (l LDAPConfig) RenderAuthorizationFilter(username string) string {
 		"{username}",
 		ldap.EscapeFilter(username),
 	)
+}
+
+// RenderUserDNTemplate substitutes the username into the bind DN template,
+// escaped as a DN component. It returns an empty string when no template is
+// configured.
+func (l LDAPConfig) RenderUserDNTemplate(username string) string {
+	if l.UserDNTemplate == "" {
+		return ""
+	}
+	return strings.ReplaceAll(l.UserDNTemplate, "{username}", ldap.EscapeDN(username))
 }
 
 func (l LDAPConfig) validateURL() error {
@@ -345,6 +376,20 @@ func validateFilter(name, template, usernameAttribute, fullNameAttribute string)
 func renderTemplate(template, usernameAttribute, fullNameAttribute string) string {
 	template = strings.ReplaceAll(template, "{username_attribute}", usernameAttribute)
 	return strings.ReplaceAll(template, "{fullname_attribute}", fullNameAttribute)
+}
+
+func validateDNTemplate(name, template string) error {
+	if !strings.Contains(template, "{username}") {
+		return fmt.Errorf("%s must contain {username}", name)
+	}
+	rendered := strings.ReplaceAll(template, "{username}", ldap.EscapeDN("probe"))
+	if match := placeholderPattern.FindString(rendered); match != "" {
+		return fmt.Errorf("%s contains unknown placeholder %s", name, match)
+	}
+	if _, err := ldap.ParseDN(rendered); err != nil {
+		return fmt.Errorf("%s is not a valid DN: %w", name, err)
+	}
+	return nil
 }
 
 type parser struct {

@@ -108,7 +108,14 @@ read-only service account token, then runs the service against LDAPS on 3636
 with `LDAP_BIND_DN=dn=token`, `LDAP_USERNAME_ATTRIBUTE=name`,
 `LDAP_FULLNAME_ATTRIBUTE=displayname`, `(&(class=account)(name={username}))`
 and `memberof` authorization. It asserts `200` + identity headers, `403` for a
-non-member, `401` for a wrong password and `503` when Kanidm is stopped.
+non-member, `401` for a wrong password and `503` when Kanidm is stopped. A
+second service instance uses
+`(&(|(class=account)(class=service_account))(name={username}))` with
+`LDAP_TOKEN_BIND_DN=dn=token` and proves that a service account authenticates
+with its API token, that the token cannot claim another account, and that a
+wrong token is rejected. Application-password DN templates are covered by the
+in-process gldap suite; Kanidm's MFA policy prevents minting the account
+credentials needed to create application passwords non-interactively.
 
 It runs nightly and on demand in the `Integration` workflow, and as a release
 gate in the release workflow - not on every PR.

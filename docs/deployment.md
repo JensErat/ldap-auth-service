@@ -144,7 +144,11 @@ config:
   LDAP_BASE_DN: dc=idm,dc=example,dc=com
   LDAP_USERNAME_ATTRIBUTE: name
   LDAP_FULLNAME_ATTRIBUTE: displayname
-  LDAP_USER_FILTER: (&(class=account)(name={username}))
+  LDAP_USER_FILTER: (&(|(class=account)(class=service_account))(name={username}))
+  # Application passwords bind persons as user=<name>,app=<app>,<base DN>:
+  LDAP_USER_DN_TEMPLATE: user={username},app=ldap-auth,dc=idm,dc=example,dc=com
+  # Service accounts bind this DN with their API token:
+  LDAP_TOKEN_BIND_DN: dn=token
   LDAP_AUTHORIZATION_FILTER: (memberof=spn=vpn-users@idm.example.com,dc=idm,dc=example,dc=com)
   # Optional tuning:
   LDAP_REQUEST_TIMEOUT: 10s
