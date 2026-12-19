@@ -18,7 +18,7 @@ env:
   IMAGE: ghcr.io/jenserat/ldap-auth-service
   KIND_CLUSTER: e2e
   LDAP_NAMESPACE: auth
-  # renovate: datasource=helm depName=traefik/traefik
+  # renovate: datasource=helm depName=traefik registryUrl=https://traefik.github.io/charts
   TRAEFIK_CHART_VERSION: "43.3.1"
 
 jobs:
