@@ -113,9 +113,11 @@ second service instance uses
 `(&(|(class=account)(class=service_account))(name={username}))` with
 `LDAP_TOKEN_BIND_DN=dn=token` and proves that a service account authenticates
 with its API token, that the token cannot claim another account, and that a
-wrong token is rejected. Application-password DN templates are covered by the
-in-process gldap suite; Kanidm's MFA policy prevents minting the account
-credentials needed to create application passwords non-interactively.
+wrong token is rejected. Application passwords are exercised end to end too: a
+reset token drives the credential REPL to set a password and register a TOTP
+(the harness computes the codes from the printed secret), the person logs in,
+mints an application password, and the service authenticates it through
+`LDAP_USER_DN_TEMPLATE`.
 
 It runs nightly and on demand in the `Integration` workflow, and as a release
 gate in the release workflow - not on every PR.
