@@ -67,7 +67,7 @@ type LDAPConfig struct {
 	// UserDNTemplate, when set, is the DN used to bind a person instead of the
 	// DN found by the user search. It must contain {username}, which is
 	// escaped as a DN component. This is how Kanidm application passwords are
-	// bound (e.g. user={username},app=ldap-auth,dc=example,dc=com).
+	// bound (e.g. name={username},app=ldap-auth,dc=example,dc=com).
 	UserDNTemplate string
 	// TokenBindDN, when set, enables service-account authentication: the
 	// entry is bound as this DN with the presented secret, and the identity
