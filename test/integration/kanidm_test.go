@@ -7,6 +7,11 @@ package integration
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,9 +45,11 @@ type kanidmFixture struct {
 	caFile       string
 	server       testcontainers.Container
 	tools        testcontainers.Container
+	personTools  testcontainers.Container
 	token        string
 	machineToken string
 	adminPW      string
+	appUUID      string
 }
 
 func kanidmEnv() map[string]string {
@@ -87,18 +94,14 @@ func startKanidm(t *testing.T, nw *testcontainers.DockerNetwork) *kanidmFixture 
 		).WithDeadline(2 * time.Minute),
 	})
 
-	tools := startContainer(t, testcontainers.ContainerRequest{
-		Image:      image(t, "KANIDM_TOOLS_IMAGE"),
-		Cmd:        []string{"sleep", "infinity"},
-		Mounts:     mounts,
-		Networks:   []string{nw.Name},
-		WaitingFor: tcwait.ForExec([]string{"sleep", "0"}),
-	})
+	tools := startKanidmTools(t, nw, mounts)
+	personTools := startKanidmTools(t, nw, mounts)
 
 	fixture := &kanidmFixture{
-		caFile: filepath.Join(dataDir, "ca.pem"),
-		server: server,
-		tools:  tools,
+		caFile:      filepath.Join(dataDir, "ca.pem"),
+		server:      server,
+		tools:       tools,
+		personTools: personTools,
 	}
 	fixture.adminPW = recoverKanidmPassword(t, server, "idm_admin")
 	fixture.provision(t)
@@ -178,6 +181,22 @@ func (f *kanidmFixture) provision(t *testing.T) {
 		t.Fatalf("no API token in CLI output:\n%s", redact(output))
 	}
 
+	// Application used for person application passwords.
+	run(admin, "system", "application", "create", "ldap-auth", "LDAPauth", "vpn-users")
+	applicationOut := run(admin, "system", "application", "get", "ldap-auth")
+	// The application's own uuid is the top-level "id"; other uuids in the
+	// dump belong to nested entries such as the linked group.
+	applicationJSON := ansiPattern.ReplaceAllString(applicationOut, "")
+	start := strings.Index(applicationJSON, "{")
+	end := strings.LastIndex(applicationJSON, "}")
+	var application struct {
+		ID string `json:"id"`
+	}
+	if start < 0 || end < start || json.Unmarshal([]byte(applicationJSON[start:end+1]), &application) != nil || application.ID == "" {
+		t.Fatalf("no application id in CLI output:\n%s", redact(applicationOut))
+	}
+	f.appUUID = application.ID
+
 	// A service account that authenticates through the forward-auth endpoint.
 	run(admin, "service-account", "create", "machine-auth", "MachineAuth", "idm_admins")
 	machineOutput := run(admin, "service-account", "api-token", "generate", "machine-auth", "nightly")
@@ -240,6 +259,23 @@ func shellQuote(s string) string {
 func runKanidmCLI(t *testing.T, toolsID string, inputFor func(prompt string) string, args ...string) string {
 	t.Helper()
 
+	pending := ""
+	return runInteractive(t, toolsID, func(chunk string) string {
+		pending += ansiPattern.ReplaceAllString(chunk, "")
+		trimmed := strings.TrimSpace(pending)
+		if !(strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "]")) || !promptish(trimmed) {
+			return ""
+		}
+		pending = ""
+		return inputFor(strings.ToLower(trimmed)) + "\n"
+	}, args...)
+}
+
+// runInteractive runs a docker exec through script(1) and calls onOutput with
+// each new output chunk. A non-empty return value is written to the terminal.
+func runInteractive(t *testing.T, toolsID string, onOutput func(chunk string) string, args ...string) string {
+	t.Helper()
+
 	quoted := make([]string, len(args))
 	for i, arg := range args {
 		quoted[i] = shellQuote(arg)
@@ -248,7 +284,7 @@ func runKanidmCLI(t *testing.T, toolsID string, inputFor func(prompt string) str
 		"docker exec -it %s kanidm -H https://%s:8443 -C /data/ca.pem %s",
 		toolsID, kanidmDomain, strings.Join(quoted, " "),
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "script", "-qec", command, "/dev/null") //nolint:gosec // test-controlled command
@@ -279,18 +315,30 @@ func runKanidmCLI(t *testing.T, toolsID string, inputFor func(prompt string) str
 		case <-ctx.Done():
 			t.Fatalf("kanidm %s timed out\n%s", strings.Join(args, " "), redact(output.String()))
 		case <-ticker.C:
-			snapshot := output.String()
-			window := ansiPattern.ReplaceAllString(snapshot[consumed:], "")
-			trimmed := strings.TrimSpace(window)
-			if !strings.HasSuffix(trimmed, ":") || !strings.Contains(strings.ToLower(trimmed), "password") {
+			full := output.String()
+			if len(full) == consumed {
 				continue
 			}
-			if _, err := io.WriteString(stdin, inputFor(strings.ToLower(trimmed))+"\n"); err != nil {
-				t.Fatalf("writing to the kanidm CLI: %v", err)
+			chunk := full[consumed:]
+			consumed = len(full)
+			if input := onOutput(chunk); input != "" {
+				if _, err := io.WriteString(stdin, input); err != nil {
+					t.Fatalf("writing to the kanidm CLI: %v", err)
+				}
 			}
-			consumed = len(snapshot)
 		}
 	}
+}
+
+// promptish reports whether text looks like an interactive credential prompt.
+func promptish(text string) bool {
+	lower := strings.ToLower(text)
+	for _, word := range []string{"password", "totp", "code", "label", "confirm", "[y/n]"} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	return false
 }
 
 func kanidmAuthEnv(token, authorizationFilter string) map[string]string {
@@ -391,6 +439,40 @@ func TestKanidm(t *testing.T) {
 		requireStatus(t, wrong, http.StatusUnauthorized)
 	})
 
+	t.Run("application password", func(t *testing.T) {
+		resetOut := runKanidmCLI(t, fixture.tools.GetContainerID(), func(string) string { return fixture.adminPW }, "person", "credential", "create-reset-token", "alice")
+		resetToken := regexp.MustCompile(`[a-z0-9]{5}-[a-z0-9]{5}-[a-z0-9]{5}-[a-z0-9]{5}`).FindString(resetOut)
+		if resetToken == "" {
+			t.Fatalf("no reset token in output:\n%s", redact(resetOut))
+		}
+
+		personToolsID := fixture.personTools.GetContainerID()
+		secret := setKanidmPasswordAndTOTP(t, personToolsID, resetToken, kanidmAliceAccountPassword)
+		runKanidmCLI(t, personToolsID, totpOrPassword(secret, kanidmAliceAccountPassword), "login", "-D", "alice")
+
+		mintOutput := runKanidmCLI(t, personToolsID, totpOrPassword(secret, kanidmAliceAccountPassword),
+			"person", "applications", "create", "alice", fixture.appUUID, "laptop")
+		match := regexp.MustCompile(`secret: (\S+)`).FindStringSubmatch(mintOutput)
+		if match == nil {
+			t.Fatalf("no application password in output:\n%s", redact(mintOutput))
+		}
+		appPassword := match[1]
+
+		authApp := startAuth(t, authOptions{network: nw, certs: certs, env: kanidmApplicationPasswordEnv(fixture.token)})
+		publicApp := containerURL(t, authApp, "8080/tcp")
+		requireEventuallyStatus(t, publicApp+"/readyz", http.StatusOK, 20*time.Second)
+
+		resp := getWithBasicAuth(t, publicApp+"/auth", "alice", appPassword)
+		if resp.StatusCode != http.StatusOK {
+			t.Logf("service logs:\n%s", redact(tail(containerLogs(t, authApp), 4000)))
+			t.Logf("kanidm logs:\n%s", redact(tail(containerLogs(t, fixture.server), 4000)))
+		}
+		requireStatus(t, resp, http.StatusOK)
+		if got := resp.Header.Get("X-Auth-User"); got != "alice" {
+			t.Errorf("X-Auth-User = %q, want alice", got)
+		}
+	})
+
 	t.Run("directory down is 503", func(t *testing.T) {
 		stopContainer(t, fixture.server)
 		requireEventuallyStatus(t, public+"/readyz", http.StatusServiceUnavailable, 20*time.Second)
@@ -404,4 +486,131 @@ func tail(s string, n int) string {
 		return s
 	}
 	return s[len(s)-n:]
+}
+
+const kanidmAliceAccountPassword = "Vq7#mKp2$Lw9@Rt4"
+
+func startKanidmTools(t *testing.T, nw *testcontainers.DockerNetwork, mounts testcontainers.ContainerMounts) testcontainers.Container {
+	t.Helper()
+	return startContainer(t, testcontainers.ContainerRequest{
+		Image:      image(t, "KANIDM_TOOLS_IMAGE"),
+		Cmd:        []string{"sleep", "infinity"},
+		Mounts:     mounts,
+		Networks:   []string{nw.Name},
+		WaitingFor: tcwait.ForExec([]string{"sleep", "0"}),
+	})
+}
+
+func kanidmApplicationPasswordEnv(searchToken string) map[string]string {
+	env := kanidmAuthEnv(searchToken, "")
+	env["LDAP_USER_DN_TEMPLATE"] = "name={username},app=ldap-auth," + kanidmBaseDN
+	return env
+}
+
+// totp computes the code Kanidm expects (SHA256, 6 digits, 30 second step).
+func totp(secret string, now time.Time) (string, error) {
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(strings.TrimSpace(secret)))
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, key)
+	var counter [8]byte
+	binary.BigEndian.PutUint64(counter[:], uint64(now.Unix()/30))
+	mac.Write(counter[:])
+	sum := mac.Sum(nil)
+	offset := sum[len(sum)-1] & 0x0f
+	code := (binary.BigEndian.Uint32(sum[offset:offset+4]) & 0x7fffffff) % 1_000_000
+	return fmt.Sprintf("%06d", code), nil
+}
+
+func totpOrPassword(secret, password string) func(string) string {
+	return func(prompt string) string {
+		lower := strings.ToLower(prompt)
+		switch {
+		case strings.Contains(lower, "[y/n]"):
+			return "y"
+		case strings.Contains(lower, "totp") || strings.Contains(lower, "code"):
+			code, err := totp(secret, time.Now())
+			if err != nil {
+				return ""
+			}
+			return code
+		default:
+			return password
+		}
+	}
+}
+
+// setKanidmPasswordAndTOTP drives the reset-token credential REPL to set a
+// password and register a TOTP, returning the TOTP secret.
+func setKanidmPasswordAndTOTP(t *testing.T, toolsID, resetToken, password string) string {
+	t.Helper()
+
+	state := "command"
+	attempts := 0
+	var secret string
+	full := ""
+
+	output := runInteractive(t, toolsID, func(chunk string) string {
+		full += ansiPattern.ReplaceAllString(chunk, "")
+		trimmed := strings.TrimSpace(full)
+		if match := regexp.MustCompile(`Secret: ([A-Z2-7]+)`).FindStringSubmatch(trimmed); match != nil {
+			secret = match[1]
+		}
+
+		// Kanidm allows three TOTP attempts; recompute for each one.
+		if strings.HasSuffix(trimmed, "TOTP:") && secret != "" && attempts < 3 {
+			attempts++
+			code, err := totp(secret, time.Now())
+			if err != nil {
+				t.Fatalf("computing TOTP: %v", err)
+			}
+			return code + "\n"
+		}
+
+		switch state {
+		case "command":
+			if strings.HasSuffix(trimmed, "# :") {
+				state = "password"
+				return "password\n"
+			}
+		case "password":
+			if strings.HasSuffix(trimmed, "New password:") {
+				return password + "\n"
+			}
+			if strings.HasSuffix(trimmed, "Confirm password:") {
+				state = "totp-command"
+				return password + "\n"
+			}
+		case "totp-command":
+			if strings.HasSuffix(trimmed, "# :") {
+				state = "totp-label"
+				return "totp\n"
+			}
+		case "totp-label":
+			if strings.HasSuffix(trimmed, "TOTP Label:") {
+				state = "commit"
+				return "integration\n"
+			}
+		case "commit":
+			if strings.HasSuffix(trimmed, "# :") {
+				return "commit\n"
+			}
+			if strings.HasSuffix(trimmed, "[y/n]") {
+				state = "end"
+				return "y\n"
+			}
+		case "end":
+			if strings.HasSuffix(trimmed, "# :") {
+				state = "done"
+				return "end\n"
+			}
+		}
+		return ""
+	}, "person", "credential", "use-reset-token", resetToken)
+
+	if secret == "" {
+		t.Fatalf("no TOTP secret in the credential output:\n%s", redact(output))
+	}
+	return secret
 }
