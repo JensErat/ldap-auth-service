@@ -23,6 +23,10 @@ serviceAccount:
 podAnnotations: {}
 podLabels: {}
 
+# Metadata of the Deployment object itself (not the pods).
+deploymentAnnotations: {}
+deploymentLabels: {}
+
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532
