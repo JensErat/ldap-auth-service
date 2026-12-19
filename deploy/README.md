@@ -220,6 +220,18 @@ The selector labels `app.kubernetes.io/name` and `app.kubernetes.io/instance`
 are reserved: overriding them is rejected at render time because the
 Deployment selector is immutable.
 
+`deploymentLabels` and `deploymentAnnotations` do the same for the Deployment
+object itself (for example GitOps tracking or policy-engine metadata). They are
+merged over the chart's labels, so they can override them, and they do not
+affect the pod selector:
+
+```yaml
+deploymentLabels:
+  argocd.argoproj.io/instance: ldap-auth
+deploymentAnnotations:
+  example.com/owner: platform
+```
+
 ### Other defaults
 
 - 2 replicas, PDB with `minAvailable: 1`; with `replicaCount: 1` the PDB

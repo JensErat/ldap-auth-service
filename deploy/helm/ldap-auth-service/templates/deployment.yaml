@@ -3,7 +3,13 @@ kind: Deployment
 metadata:
   name: {{ include "ldap-auth-service.fullname" . }}
   labels:
-    {{- include "ldap-auth-service.labels" . | nindent 4 }}
+    {{- $labels := include "ldap-auth-service.labels" . | fromYaml }}
+    {{- $labels = mergeOverwrite $labels (.Values.deploymentLabels | default dict) }}
+    {{- toYaml $labels | nindent 4 }}
+  {{- with .Values.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
