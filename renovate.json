@@ -8,6 +8,7 @@
     ":dependencyDashboard",
     ":semanticCommits"
   ],
+  "addLabels": ["renovate"],
   "packageRules": [
     {
       "description": "Group Go module updates",
@@ -49,6 +50,11 @@
         "patch"
       ],
       "automerge": true
+    },
+    {
+      "description": "Label every PR Renovate will merge itself. Must stay last so matchJsonata sees the accumulated automerge config.",
+      "matchJsonata": ["automerge = true"],
+      "addLabels": ["automerge"]
     }
   ],
   "customManagers": [
