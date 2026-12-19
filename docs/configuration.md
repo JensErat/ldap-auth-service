@@ -54,7 +54,7 @@ put it in a ConfigMap or logs.
 | `LDAP_USERNAME_ATTRIBUTE` | `uid` | Attribute that holds the login name and is available as `{username_attribute}` in filters. Kanidm: `name` (or `spn`). Must not be empty. `X-Auth-User` echoes the submitted username. |
 | `LDAP_FULLNAME_ATTRIBUTE` | `cn` | Attribute reported as `X-Auth-Name`. Kanidm: `displayname`. Must not be empty. |
 | `LDAP_AUTHORIZATION_FILTER` | empty | Optional filter evaluated against the user's own entry; see below. |
-| `LDAP_USER_DN_TEMPLATE` | empty | Bind DN template for person entries, e.g. `user={username},app=ldap-auth,dc=example,dc=com` (Kanidm application passwords). Must contain `{username}` (escaped as a DN component) and render to a valid DN. Empty binds as the DN found by search. |
+| `LDAP_USER_DN_TEMPLATE` | empty | Bind DN template for person entries, e.g. `name={username},app=ldap-auth,dc=example,dc=com` (Kanidm application passwords). Must contain `{username}` (escaped as a DN component) and render to a valid DN. Empty binds as the DN found by search. |
 | `LDAP_TOKEN_BIND_DN` | empty | Enables service-account token authentication: entries of class `service_account` bind as this DN (Kanidm: `dn=token`) with the presented secret, and `WhoAmI` must match the entry. Must be a valid DN. |
 | `LDAP_REFERRALS` | `false` | Accepted for forward compatibility. Referrals are **never followed** (go-ldap does not chase them); a referral-only response fails closed as `401`. |
 | `LDAP_DIAL_TIMEOUT` | `5s` | Timeout for dialing (and TLS-handshaking) one LDAP connection. Must be positive. |
@@ -146,7 +146,7 @@ an application-scoped DN (`user=<name>,app=<application>,<base DN>`), not as the
 person DN:
 
 ```sh
-LDAP_USER_DN_TEMPLATE='user={username},app=ldap-auth,dc=idm,dc=example,dc=com'
+LDAP_USER_DN_TEMPLATE='name={username},app=ldap-auth,dc=idm,dc=example,dc=com'
 ```
 
 `{username}` is escaped as a DN component (RFC 4514). The user search still

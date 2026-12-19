@@ -580,7 +580,7 @@ func TestResultLabel(t *testing.T) {
 }
 
 const (
-	appDN     = "user=alice,app=ldap-auth," + baseDN
+	appDN     = "name=alice,app=ldap-auth," + baseDN
 	appPass   = "apppassword"
 	machineDN = "uid=machine,ou=services," + baseDN
 	saToken   = "sa-token"
@@ -589,7 +589,7 @@ const (
 func TestAuthenticateApplicationPassword(t *testing.T) {
 	addr, state := startDirectory(t)
 	client := newTestClient(t, addr, func(cfg *config.LDAPConfig) {
-		cfg.UserDNTemplate = "user={username},app=ldap-auth," + baseDN
+		cfg.UserDNTemplate = "name={username},app=ldap-auth," + baseDN
 	})
 
 	if _, err := client.Authenticate(context.Background(), "alice", appPass); err != nil {
