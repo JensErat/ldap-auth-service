@@ -204,6 +204,22 @@ namespace and to 9090 only from the `monitoring` namespace; adjust
 `networkPolicy.traefikNamespaceSelector` and
 `networkPolicy.monitoringNamespaceSelector` to your namespaces.
 
+### Pod labels and annotations
+
+`podLabels` and `podAnnotations` add metadata to the pod template, for example
+for policy engines, service meshes or scrape annotations:
+
+```yaml
+podLabels:
+  team: platform
+podAnnotations:
+  prometheus.io/scrape: "true"
+```
+
+The selector labels `app.kubernetes.io/name` and `app.kubernetes.io/instance`
+are reserved: overriding them is rejected at render time because the
+Deployment selector is immutable.
+
 ### Other defaults
 
 - 2 replicas, PDB with `minAvailable: 1`; with `replicaCount: 1` the PDB

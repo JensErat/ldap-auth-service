@@ -21,6 +21,11 @@ spec:
         {{- end }}
       labels:
         {{- include "ldap-auth-service.labels" . | nindent 8 }}
+        {{- range $key := list "app.kubernetes.io/name" "app.kubernetes.io/instance" }}
+        {{- if hasKey $.Values.podLabels $key }}
+        {{- fail (printf "podLabels must not override the selector label %q" $key) }}
+        {{- end }}
+        {{- end }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
