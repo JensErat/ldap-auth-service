@@ -39,7 +39,7 @@ jobs:
       - name: Install kubeconform
         env:
           # renovate: datasource=github-releases depName=yannh/kubeconform
-          KUBECONFORM_VERSION: v0.6.7
+          KUBECONFORM_VERSION: v0.8.0
         run: |
           go install github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
