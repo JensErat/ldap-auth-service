@@ -179,6 +179,10 @@ release pipeline, signing and registry details.
 - `main` is the integration branch. Develop on a short-lived branch and merge
   through a pull request; the workflows in `.github/workflows/` (`CI`,
   `Integration`, `Helm`, `Kind E2E`) must pass.
+- Failed runs of those workflows (and `Release`) are collected by
+  `.github/workflows/ci-failure-tracker.yml`: the first failure opens an issue
+  labeled `ci-failure`, later ones append a comment with the run link. Close it
+  by hand after triage - it is never closed automatically.
 - Parallel workstreams use `git worktree`, so each checkout has its own working
   directory but shares the repository:
 
