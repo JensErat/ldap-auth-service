@@ -12,6 +12,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,14 +43,15 @@ const (
 )
 
 type kanidmFixture struct {
-	caFile       string
-	server       testcontainers.Container
-	tools        testcontainers.Container
-	personTools  testcontainers.Container
-	token        string
-	machineToken string
-	adminPW      string
-	appUUID      string
+	caFile        string
+	server        testcontainers.Container
+	tools         testcontainers.Container
+	personTools   testcontainers.Container
+	token         string
+	machineToken  string
+	machineToken2 string
+	adminPW       string
+	appUUID       string
 }
 
 func kanidmEnv() map[string]string {
@@ -188,12 +190,20 @@ func (f *kanidmFixture) provision(t *testing.T) {
 	// dump belong to nested entries such as the linked group.
 	applicationJSON := ansiPattern.ReplaceAllString(applicationOut, "")
 	start := strings.Index(applicationJSON, "{")
-	end := strings.LastIndex(applicationJSON, "}")
 	var application struct {
 		ID string `json:"id"`
 	}
-	if start < 0 || end < start || json.Unmarshal([]byte(applicationJSON[start:end+1]), &application) != nil || application.ID == "" {
-		t.Fatalf("no application id in CLI output:\n%s", redact(applicationOut))
+	var decodeErr error
+	if start < 0 {
+		decodeErr = errors.New("no JSON object in output")
+	} else {
+		// Decode stops at the end of the first JSON value, so trailing prompt
+		// text is ignored. The output is dumped on failure because this is
+		// coupled to Kanidm's CLI format.
+		decodeErr = json.NewDecoder(strings.NewReader(applicationJSON[start:])).Decode(&application)
+	}
+	if decodeErr != nil || application.ID == "" {
+		t.Fatalf("no application id in CLI output (%v):\n%s", decodeErr, redact(applicationOut))
 	}
 	f.appUUID = application.ID
 
@@ -203,6 +213,13 @@ func (f *kanidmFixture) provision(t *testing.T) {
 	f.machineToken = regexp.MustCompile(`eyJ[A-Za-z0-9_.\-]+`).FindString(machineOutput)
 	if f.machineToken == "" {
 		t.Fatalf("no machine API token in CLI output:\n%s", redact(machineOutput))
+	}
+	// A second service account, to prove one token cannot claim another.
+	run(admin, "service-account", "create", "machine-auth2", "MachineAuth2", "idm_admins")
+	machine2Output := run(admin, "service-account", "api-token", "generate", "machine-auth2", "nightly")
+	f.machineToken2 = regexp.MustCompile(`eyJ[A-Za-z0-9_.\-]+`).FindString(machine2Output)
+	if f.machineToken2 == "" {
+		t.Fatalf("no second machine API token in CLI output:\n%s", redact(machine2Output))
 	}
 	// The search account must be able to read service accounts.
 	run(admin, "group", "add-members", "idm_service_account_admins", "ldap_auth")
@@ -237,13 +254,20 @@ var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 var (
 	recoveredPasswordPattern = regexp.MustCompile(`new_password: "[^"]*"`)
 	tokenPattern             = regexp.MustCompile(`eyJ[A-Za-z0-9_.\-]+`)
+	// Reset tokens and minted application passwords share this shape.
+	groupedSecretPattern = regexp.MustCompile(`[a-z0-9]{5}-[a-z0-9]{5}-[a-z0-9]{5}-[a-z0-9]{5}`)
+	appPasswordPattern   = regexp.MustCompile(`secret: \S+`)
+	totpSecretPattern    = regexp.MustCompile(`Secret: [A-Z2-7]+`)
 )
 
 // redact removes generated credentials from output before it is logged.
 func redact(s string) string {
 	s = recoveredPasswordPattern.ReplaceAllString(s, `new_password: "[REDACTED]"`)
 	s = tokenPattern.ReplaceAllString(s, "[REDACTED]")
-	for _, password := range []string{kanidmUserPassword, kanidmBobPassword} {
+	s = groupedSecretPattern.ReplaceAllString(s, "[REDACTED]")
+	s = appPasswordPattern.ReplaceAllString(s, "secret: [REDACTED]")
+	s = totpSecretPattern.ReplaceAllString(s, "Secret: [REDACTED]")
+	for _, password := range []string{kanidmUserPassword, kanidmBobPassword, kanidmAliceAccountPassword} {
 		s = strings.ReplaceAll(s, password, "[REDACTED]")
 	}
 	return s
@@ -430,6 +454,10 @@ func TestKanidm(t *testing.T) {
 			t.Logf("kanidm logs:\n%s", redact(tail(containerLogs(t, fixture.server), 4000)))
 		}
 		requireStatus(t, mismatch, http.StatusUnauthorized)
+		// Another service account's token cannot claim machine-auth; this
+		// exercises the WhoAmI mismatch against a real directory.
+		requireStatus(t, getWithBasicAuth(t, publicSA+"/auth", "machine-auth", fixture.machineToken2), http.StatusUnauthorized)
+
 		// A wrong token is rejected (last: failed binds can softlock).
 		wrong := getWithBasicAuth(t, publicSA+"/auth", "machine-auth", "wrong-token")
 		if wrong.StatusCode != http.StatusUnauthorized {

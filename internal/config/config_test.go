@@ -216,8 +216,8 @@ func TestRenderUserDNTemplate(t *testing.T) {
 		t.Errorf("RenderUserDNTemplate() without template = %q, want empty", got)
 	}
 
-	l.UserDNTemplate = "user={username},app=ldap-auth,dc=example,dc=com"
-	if got, want := l.RenderUserDNTemplate("alice"), "user=alice,app=ldap-auth,dc=example,dc=com"; got != want {
+	l.UserDNTemplate = "name={username},app=ldap-auth,dc=example,dc=com"
+	if got, want := l.RenderUserDNTemplate("alice"), "name=alice,app=ldap-auth,dc=example,dc=com"; got != want {
 		t.Errorf("RenderUserDNTemplate() = %q, want %q", got, want)
 	}
 

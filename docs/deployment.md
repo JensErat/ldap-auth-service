@@ -145,7 +145,7 @@ config:
   LDAP_USERNAME_ATTRIBUTE: name
   LDAP_FULLNAME_ATTRIBUTE: displayname
   LDAP_USER_FILTER: (&(|(class=account)(class=service_account))(name={username}))
-  # Application passwords bind persons as user=<name>,app=<app>,<base DN>:
+  # Application passwords bind persons as name=<name>,app=<app>,<base DN>:
   LDAP_USER_DN_TEMPLATE: name={username},app=ldap-auth,dc=idm,dc=example,dc=com
   # Service accounts bind this DN with their API token:
   LDAP_TOKEN_BIND_DN: dn=token
