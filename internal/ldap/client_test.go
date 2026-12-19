@@ -17,8 +17,9 @@ import (
 	"time"
 
 	goldap "github.com/go-ldap/ldap/v3"
-	"github.com/jimlambrt/gldap"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/vjeantet/goldap/message"
+	"github.com/vjeantet/ldapserver"
 	"go.uber.org/goleak"
 
 	"github.com/JensErat/ldap-auth-service/internal/config"
@@ -36,6 +37,7 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	ldapserver.Logger = ldapserver.DiscardingLogger
 	goleak.VerifyTestMain(m)
 }
 
@@ -47,6 +49,7 @@ type bindAttempt struct {
 type searchRecord struct {
 	baseDN       string
 	filter       string
+	assertion    string
 	connectionID int
 }
 
@@ -81,49 +84,44 @@ func (d *directoryState) delay() time.Duration {
 	return d.searchDelay
 }
 
-func (d *directoryState) handleBind(w *gldap.ResponseWriter, r *gldap.Request) {
-	msg, err := r.GetSimpleBindMessage()
-	resp := r.NewBindResponse()
-	if err != nil {
-		resp.SetResultCode(gldap.ResultInvalidCredentials)
-		_ = w.Write(resp)
-		return
-	}
+func (d *directoryState) handleBind(w ldapserver.ResponseWriter, r *ldapserver.Message) {
+	msg := r.GetBindRequest()
+	dn, password := string(msg.Name()), string(msg.AuthenticationSimple())
+	resp := ldapserver.NewBindResponse(ldapserver.LDAPResultInvalidCredentials)
 
 	d.mu.Lock()
-	d.bindAttempts = append(d.bindAttempts, bindAttempt{dn: msg.UserName, password: string(msg.Password)})
+	d.bindAttempts = append(d.bindAttempts, bindAttempt{dn: dn, password: password})
 	d.mu.Unlock()
 
 	switch {
-	case msg.UserName == svcDN && string(msg.Password) == svcPass:
-		resp.SetResultCode(gldap.ResultSuccess)
-	case msg.UserName == aliceDN && string(msg.Password) == alicePass:
-		resp.SetResultCode(gldap.ResultSuccess)
-	case msg.UserName == bobDN && string(msg.Password) == bobPass:
-		resp.SetResultCode(gldap.ResultSuccess)
-	case msg.UserName == appDN && string(msg.Password) == appPass:
-		resp.SetResultCode(gldap.ResultSuccess)
-	case msg.UserName == "dn=token" && string(msg.Password) == saToken:
-		resp.SetResultCode(gldap.ResultSuccess)
-	default:
-		resp.SetResultCode(gldap.ResultInvalidCredentials)
+	case dn == svcDN && password == svcPass:
+		resp.SetResultCode(ldapserver.LDAPResultSuccess)
+	case dn == aliceDN && password == alicePass:
+		resp.SetResultCode(ldapserver.LDAPResultSuccess)
+	case dn == bobDN && password == bobPass:
+		resp.SetResultCode(ldapserver.LDAPResultSuccess)
+	case dn == appDN && password == appPass:
+		resp.SetResultCode(ldapserver.LDAPResultSuccess)
+	case dn == "dn=token" && password == saToken:
+		resp.SetResultCode(ldapserver.LDAPResultSuccess)
 	}
-	_ = w.Write(resp)
+	w.Write(resp)
 }
 
-func (d *directoryState) handleSearch(w *gldap.ResponseWriter, r *gldap.Request) {
-	msg, err := r.GetSearchMessage()
-	if err != nil {
-		_ = w.Write(r.NewSearchDoneResponse(gldap.WithResponseCode(gldap.ResultOperationsError)))
-		return
-	}
+func (d *directoryState) handleSearch(w ldapserver.ResponseWriter, r *ldapserver.Message) {
+	msg := r.GetSearchRequest()
+	baseDN, filter := string(msg.BaseObject()), msg.FilterString()
 
 	d.mu.Lock()
-	d.searchRecords = append(d.searchRecords, searchRecord{
-		baseDN:       msg.BaseDN,
-		filter:       msg.Filter,
-		connectionID: r.ConnectionID(),
-	})
+	record := searchRecord{
+		baseDN:       baseDN,
+		filter:       filter,
+		connectionID: r.Client.Numero,
+	}
+	if eq, ok := msg.Filter().(message.FilterEqualityMatch); ok {
+		record.assertion = string(eq.AssertionValue())
+	}
+	d.searchRecords = append(d.searchRecords, record)
 	d.mu.Unlock()
 
 	if delay := d.delay(); delay > 0 {
@@ -131,46 +129,50 @@ func (d *directoryState) handleSearch(w *gldap.ResponseWriter, r *gldap.Request)
 	}
 
 	done := func() {
-		_ = w.Write(r.NewSearchDoneResponse(gldap.WithResponseCode(gldap.ResultSuccess)))
+		w.Write(ldapserver.NewSearchResultDoneResponse(ldapserver.LDAPResultSuccess))
 	}
 
 	switch {
-	case msg.Filter == "(objectClass=*)":
+	case filter == "(objectClass=*)":
 		// Readiness probe against the base DN.
 		done()
-	case strings.HasPrefix(msg.BaseDN, "uid="):
+	case strings.HasPrefix(baseDN, "uid="):
 		// Authorization search, base-scoped on the user's own entry.
-		if strings.Contains(msg.Filter, "authorizedService=vpn") {
-			_ = w.Write(r.NewSearchResponseEntry(msg.BaseDN, gldap.WithAttributes(map[string][]string{
-				"authorizedService": {"vpn"},
-			})))
+		if strings.Contains(filter, "authorizedService=vpn") {
+			entry := ldapserver.NewSearchResultEntry(baseDN)
+			entry.AddAttribute("authorizedService", "vpn")
+			w.Write(entry)
 		}
 		done()
-	case strings.Contains(msg.Filter, "uid=alice"):
-		_ = w.Write(r.NewSearchResponseEntry(aliceDN, gldap.WithAttributes(map[string][]string{
-			"uid": {"alice"},
-			"cn":  {"Alice Example"},
-		})))
+	case strings.Contains(filter, "uid=alice"):
+		entry := ldapserver.NewSearchResultEntry(aliceDN)
+		entry.AddAttribute("uid", "alice")
+		entry.AddAttribute("cn", "Alice Example")
+		w.Write(entry)
 		done()
-	case strings.Contains(msg.Filter, "uid=bob"):
-		_ = w.Write(r.NewSearchResponseEntry(bobDN, gldap.WithAttributes(map[string][]string{
-			"uid": {"bob"},
-			"cn":  {"Bob Example"},
-		})))
+	case strings.Contains(filter, "uid=bob"):
+		entry := ldapserver.NewSearchResultEntry(bobDN)
+		entry.AddAttribute("uid", "bob")
+		entry.AddAttribute("cn", "Bob Example")
+		w.Write(entry)
 		done()
-	case strings.Contains(msg.Filter, "uid=machine"):
-		_ = w.Write(r.NewSearchResponseEntry(machineDN, gldap.WithAttributes(map[string][]string{
-			"uid":         {"machine"},
-			"cn":          {"Machine Account"},
-			"objectClass": {"top", "service_account"},
-		})))
+	case strings.Contains(filter, "uid=machine"):
+		entry := ldapserver.NewSearchResultEntry(machineDN)
+		entry.AddAttribute("uid", "machine")
+		entry.AddAttribute("cn", "Machine Account")
+		entry.AddAttribute("objectClass", "top", "service_account")
+		w.Write(entry)
 		done()
-	case strings.Contains(msg.Filter, "uid=ambiguous"):
-		_ = w.Write(r.NewSearchResponseEntry("uid=ambiguous1,ou=people,"+baseDN, gldap.WithAttributes(map[string][]string{"uid": {"ambiguous1"}})))
-		_ = w.Write(r.NewSearchResponseEntry("uid=ambiguous2,ou=people,"+baseDN, gldap.WithAttributes(map[string][]string{"uid": {"ambiguous2"}})))
+	case strings.Contains(filter, "uid=ambiguous"):
+		entry := ldapserver.NewSearchResultEntry("uid=ambiguous1,ou=people," + baseDN)
+		entry.AddAttribute("uid", "ambiguous1")
+		w.Write(entry)
+		entry = ldapserver.NewSearchResultEntry("uid=ambiguous2,ou=people," + baseDN)
+		entry.AddAttribute("uid", "ambiguous2")
+		w.Write(entry)
 		done()
-	case strings.Contains(msg.Filter, "uid=referral"):
-		_ = w.Write(r.NewSearchDoneResponse(gldap.WithResponseCode(gldap.ResultReferral)))
+	case strings.Contains(filter, "uid=referral"):
+		w.Write(ldapserver.NewSearchResultDoneResponse(ldapserver.LDAPResultReferral))
 	default:
 		done()
 	}
@@ -188,21 +190,6 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-func waitForTCP(t *testing.T, addr string) {
-	t.Helper()
-	dialer := &net.Dialer{Timeout: 100 * time.Millisecond}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err := dialer.DialContext(context.Background(), "tcp", addr)
-		if err == nil {
-			_ = conn.Close()
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("LDAP test server on %s did not start", addr)
-}
-
 func startDirectory(t *testing.T) (string, *directoryState) {
 	t.Helper()
 	addr := freeAddr(t)
@@ -210,31 +197,35 @@ func startDirectory(t *testing.T) (string, *directoryState) {
 	return addr, state
 }
 
-func startDirectoryOn(t *testing.T, addr string) (*gldap.Server, *directoryState) {
+func startDirectoryOn(t *testing.T, addr string) (*ldapserver.Server, *directoryState) {
 	t.Helper()
 
 	state := &directoryState{}
-	server, err := gldap.NewServer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux, err := gldap.NewMux()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mux.Bind(state.handleBind); err != nil {
-		t.Fatal(err)
-	}
-	if err := mux.Search(state.handleSearch); err != nil {
-		t.Fatal(err)
-	}
-	if err := server.Router(mux); err != nil {
-		t.Fatal(err)
-	}
+	server := ldapserver.NewServer()
+	routes := ldapserver.NewRouteMux()
+	routes.Bind(state.handleBind)
+	routes.Search(state.handleSearch)
+	server.Handle(routes)
 
-	go func() { _ = server.Run(addr) }()
-	t.Cleanup(func() { _ = server.Stop() })
-	waitForTCP(t, addr)
+	// Bind synchronously so the listener exists before any goroutine reads or
+	// writes server state; Serve only publishes it. Cleanup then closes the
+	// listener, joins the serve goroutine and lets Stop reap open clients -
+	// each step happens-after the previous one, which the race detector needs.
+	var lc net.ListenConfig
+	listener, err := lc.Listen(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Serve(listener)
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+		server.Stop()
+	})
 
 	return server, state
 }
@@ -330,8 +321,11 @@ func TestAuthenticateEscapesUsername(t *testing.T) {
 	if len(searches) == 0 {
 		t.Fatal("no search reached the directory")
 	}
-	if want := `(uid=\2a\29\28uid=\2a)`; searches[0].filter != want {
-		t.Errorf("search filter = %q, want %q", searches[0].filter, want)
+	// The server-side filter string unescapes the value again, so assert on
+	// the parsed assertion value: the escaping must leave the username as
+	// one literal value, not a second filter.
+	if want := "*)(uid=*"; searches[0].assertion != want {
+		t.Errorf("search assertion value = %q, want %q", searches[0].assertion, want)
 	}
 }
 
@@ -426,9 +420,9 @@ func TestAuthenticateDiscardsConnectionAfterTransportError(t *testing.T) {
 		t.Fatalf("Authenticate() error = %v, want ErrUnavailable", err)
 	}
 
-	// A server restart would be the natural reproduction, but gldap's Stop
-	// waits for open connections, so the timed-out connection stands in for a
-	// connection the server has broken.
+	// A server restart would be the natural reproduction, but the test
+	// server's Stop waits for open connections, so the timed-out connection
+	// stands in for a connection the server has broken.
 	state.setSearchDelay(0)
 	if _, err := client.Authenticate(context.Background(), "alice", alicePass); err != nil {
 		t.Fatalf("Authenticate() after transport error = %v, want a fresh connection", err)
