@@ -1,0 +1,117 @@
+name: Auto Release
+
+on:
+  schedule:
+    # Weekly, Monday 04:30 UTC (the Kanidm nightly runs at 03:17).
+    - cron: "30 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print the release decision
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # create the release tag
+  actions: write # dispatch the Release workflow
+  issues: write # track blocked releases
+
+# Never run two automatic releases at once, and never cancel one halfway.
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  auto-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      # Auto releases are always patch releases. A breaking change is never
+      # released automatically; a feat is (cut a minor manually if you care
+      # about semver precision).
+      - name: Decide and release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+
+          last_tag=$(git tag --list 'v*' --sort=-version:refname | head -1)
+          if [ -z "${last_tag}" ]; then
+            echo "no previous release tag; cut the first release manually"
+            exit 0
+          fi
+
+          last="${last_tag#v}"
+          IFS=. read -r major minor patch <<< "${last%%-*}"
+          next="${major}.${minor}.$((patch + 1))"
+          tag="v${next}"
+          echo "last release: ${last_tag}; candidate: ${tag}"
+
+          shipped=$(git diff --name-only "${last_tag}"..HEAD \
+            | grep -E '^(cmd/|internal/|go\.mod$|go\.sum$|Dockerfile$|\.dockerignore$|deploy/)' || true)
+          if [ -z "${shipped}" ]; then
+            echo "nothing shipped changed since ${last_tag}; skipping"
+            exit 0
+          fi
+
+          block_reason=""
+          if git log --format='%s%n%b' "${last_tag}"..HEAD \
+            | grep -qE '^[a-z]+(\(.+\))?!:|BREAKING CHANGE'; then
+            block_reason="breaking change since ${last_tag}"
+          fi
+
+          head_sha=$(git rev-parse HEAD)
+          ci=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/check-runs" \
+            --jq '[.check_runs[] | select(.name == "ci")] | sort_by(.started_at) | last | .conclusion // "missing"' \
+            2>/dev/null || true)
+          case "${ci}" in
+            success|failure|cancelled|skipped|neutral|timed_out|action_required|stale|startup_failure) ;;
+            *) ci="unknown" ;;
+          esac
+          if [ "${ci}" != "success" ]; then
+            block_reason="CI is ${ci} on ${head_sha}"
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null || gh release view "${tag}" >/dev/null 2>&1; then
+            echo "${tag} already exists; nothing to do"
+            exit 0
+          fi
+          if ! gh release view "${last_tag}" >/dev/null 2>&1; then
+            block_reason="previous tag ${last_tag} has no release"
+          fi
+
+          if [ -n "${block_reason}" ]; then
+            echo "blocked: ${block_reason}"
+            if [ "${DRY_RUN}" = "true" ]; then
+              exit 0
+            fi
+            run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            existing=$(gh issue list --state open --search 'in:title "Manual release needed"' --json number --jq '.[0].number // empty')
+            if [ -n "${existing}" ]; then
+              gh issue comment "${existing}" --body "Still blocked: ${block_reason}. Run: ${run_url}"
+            else
+              gh issue create \
+                --title "Manual release needed: ${block_reason}" \
+                --body "The weekly auto release is blocked: ${block_reason}. Resolve it and dispatch the Auto Release workflow, or cut the tag manually. Run: ${run_url}"
+            fi
+            exit 0
+          fi
+
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "DRY_RUN: would tag ${tag} at ${head_sha} and dispatch the Release workflow"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${tag}" -m "ldap-auth-service ${tag}" HEAD
+          git push origin "${tag}"
+          # workflow_dispatch is exempt from the GITHUB_TOKEN recursion guard.
+          gh workflow run release.yml --ref main -f "version=${next}"
+          echo "dispatched Release for ${tag}"
