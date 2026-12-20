@@ -83,6 +83,29 @@ task release:scan      # same local build, then Trivy HIGH/CRITICAL (fixed only)
 also run standalone. Requires Docker with buildx, Helm, and (for the scan)
 Trivy on `PATH`.
 
+### Automated patch releases
+
+`.github/workflows/auto-release.yml` runs weekly (Monday 04:30 UTC) and on
+demand:
+
+- It computes the next patch from the highest `v*` tag and stops when no
+  shipped path changed (`cmd/`, `internal/`, `go.mod`/`go.sum`, `Dockerfile`,
+  `.dockerignore`, `deploy/`).
+- It refuses to tag when `ci` on the head commit is not green, a breaking
+  change is present, the next tag already exists, or the previous tag has no
+  release. Instead it opens or updates a "Manual release needed" issue.
+- Otherwise it creates the annotated tag and dispatches the Release workflow
+  with `version=<next>` (`workflow_dispatch` is exempt from the
+  `GITHUB_TOKEN` recursion guard).
+
+Preview the decision without tagging:
+
+```sh
+gh workflow run auto-release.yml -f dry_run=true
+```
+
+Automatic releases are always patch releases; cut minor/major tags manually.
+
 ## Container image
 
 `Dockerfile` is a multi-stage build: a `golang` builder compiles a static
