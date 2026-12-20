@@ -44,10 +44,11 @@
       "pinDigests": true
     },
     {
-      "description": "Automerge non-major updates once CI passes",
+      "description": "Automerge non-major and digest updates once CI passes",
       "matchUpdateTypes": [
         "minor",
-        "patch"
+        "patch",
+        "digest"
       ],
       "automerge": true
     },
