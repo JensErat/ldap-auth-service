@@ -29,6 +29,16 @@
       "pinDigests": true
     },
     {
+      "description": "Don't pin tool versions passed via `with:` inputs - they have no digest form and the pin update fails the branch",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "uses-with"
+      ],
+      "pinDigests": false
+    },
+    {
       "description": "Pin Dockerfile and compose images to digests",
       "matchManagers": [
         "dockerfile",
