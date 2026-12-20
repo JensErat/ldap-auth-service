@@ -8,8 +8,8 @@ tasks.
 
 The release pipeline is in place: pushing a `v*` tag builds and pushes the
 multi-arch image, signs it, packages and pushes the chart, and creates a GitHub
-release. No image or chart has been published yet; the first release is cut by
-pushing the first tag. Cut a release only after the release gates have passed
+release. Published versions are listed on the GitHub releases page and in the
+GHCR packages. Cut a release only after the release gates have passed
 on the commit being tagged: the `Integration` workflow (including its
 `kanidm` job) and the `Kind E2E` workflow. The release workflow runs the
 Kanidm tier itself before publishing.
@@ -19,8 +19,8 @@ Kanidm tier itself before publishing.
 One tag drives everything:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 `.github/workflows/release.yml` then runs on the tag:
@@ -125,7 +125,7 @@ task deploy:image DEPLOY_VERSION=dev
 Multi-arch push (the release task is the tag-aware variant):
 
 ```sh
-task deploy:image:push DEPLOY_VERSION=0.1.0
+task deploy:image:push DEPLOY_VERSION=<version>
 ```
 
 Both accept `DEPLOY_IMAGE` (default `ghcr.io/jenserat/ldap-auth-service`) and
@@ -152,7 +152,7 @@ Consume the published chart (Helm >= 3.8, no `helm repo add` needed):
 
 ```sh
 helm install ldap-auth oci://ghcr.io/jenserat/charts/ldap-auth-service \
-  --version 0.1.0 \
+  --version <version> \
   --namespace auth --create-namespace \
   --set config.LDAP_URL=ldaps://kanidm.example.com:3636 \
   --set config.LDAP_BASE_DN=dc=idm,dc=example,dc=com
@@ -176,8 +176,8 @@ cosign verify \
 Digests come from the registry, not from `helm show` or the release assets:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/jenserat/ldap-auth-service:0.1.0
-docker buildx imagetools inspect ghcr.io/jenserat/charts/ldap-auth-service:0.1.0
+docker buildx imagetools inspect ghcr.io/jenserat/ldap-auth-service:<version>
+docker buildx imagetools inspect ghcr.io/jenserat/charts/ldap-auth-service:<version>
 ```
 
 ### Rollback
@@ -272,7 +272,7 @@ Common value overrides:
 
 ```yaml
 image:
-  tag: "0.1.0"
+  tag: "<version>"
 config:
   LDAP_URL: ldaps://kanidm.example.com:3636
   LDAP_BASE_DN: dc=idm,dc=example,dc=com
