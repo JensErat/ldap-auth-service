@@ -77,18 +77,32 @@
         "/(^|/)\\.github/workflows/[^/]+\\.ya?ml$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)( registryUrl=(?<registryUrl>\\S+))?\\n\\s*[A-Z0-9_]+_VERSION:\\s*[\"']?(?<currentValue>[^\"'\\s]+)"
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)( registryUrl=(?<registryUrl>\\S+))?\\n\\s*[A-Za-z0-9_-]+:\\s*[\"']?(?<currentValue>[^\"'\\s@]+)(@(?<currentDigest>sha256:[a-f0-9]{64}))?[\"']?"
       ]
     },
     {
       "customType": "regex",
-      "description": "Integration test image references in test/integration/images.env",
+      "description": "Dockerfile frontend syntax directive",
       "managerFilePatterns": [
-        "/(^|/)test/integration/images\\.env$/"
+        "/(^|/)Dockerfile$/",
+        "/(^|/)Dockerfile\\.[^/]+$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*[A-Z0-9_]+=(?<currentValue>\\S+)"
-      ]
+        "# syntax=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Fully pinned image references (tag plus digest) in env files and workflows",
+      "managerFilePatterns": [
+        "/(^|/)test/integration/images\\.env$/",
+        "/(^|/)\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "(?<depName>[a-z0-9][a-z0-9._/-]*):(?<currentValue>[^@\\s\"']+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ]
 }

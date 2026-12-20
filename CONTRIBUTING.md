@@ -26,6 +26,26 @@ Changes that affect LDAP behavior should also run the Kanidm tier when you can:
 task test:integration:kanidm
 ```
 
+### Dependency pinning
+
+Every external dependency is pinned to an exact version, plus a digest/SHA
+where the ecosystem has one. Renovate updates the pins (see `renovate.json`);
+never introduce a floating tag such as `latest` or `v3`.
+
+| Dependency | Pin |
+| --- | --- |
+| Container images (Dockerfile, compose, `test/integration/images.env`) | `major.minor.patch` tag + `@sha256:` digest |
+| GitHub Actions | full commit SHA (release in the trailing comment) |
+| Go modules | exact module version, verified by `go.sum` |
+| Go-installed tools (`go install`) | exact version, verified by the Go checksum database |
+| Helm charts, npm packages, CI tool versions | exact version |
+| GitHub runners | explicit `ubuntu-24.04` label (hosted runners have no digest) |
+
+Dockerfile `# syntax=` directives are pinned the same way as images. A pin
+that cannot carry a digest (for example the distroless `nonroot` tag, which has
+no versioned tag) still carries the digest; the tag is kept as descriptive as
+the upstream project allows.
+
 ## Pull requests
 
 - Branch from `main` and open a pull request; CI must pass.

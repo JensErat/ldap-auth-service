@@ -3,7 +3,7 @@ name: ldap-auth-service-traefik-kanidm
 # Example tags are pinned so Renovate can update them.
 services:
   traefik:
-    image: traefik:v3.0
+    image: traefik:v3.7.23@sha256:b6dce0b5902ca369f049d44a97f4932856472682764e2572f760694a9e61c968
     command:
       - --entrypoints.web.address=:80
       - --providers.docker=true
@@ -21,7 +21,7 @@ services:
       - auth-example
 
   whoami:
-    image: traefik/whoami:v1.10.3
+    image: traefik/whoami:v1.12.0@sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44
     labels:
       traefik.enable: "true"
       traefik.http.routers.whoami.entrypoints: web
@@ -70,7 +70,7 @@ services:
   # released kanidm/server tag to run one locally; see kanidm.md for the
   # bootstrap steps and the LDAP settings this service expects.
   # kanidm:
-  #   image: kanidm/server:latest
+  #   image: kanidm/server:1.12.4@sha256:d806c9b1ed39ee066b4128afc09d9b5ede5dd815e6b9ee272aef44f21976677f
   #   environment:
   #     KANIDM_DOMAIN: idm.example.com
   #   volumes:

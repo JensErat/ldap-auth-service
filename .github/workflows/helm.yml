@@ -24,7 +24,7 @@ concurrency:
 jobs:
   helm-lint:
     name: Helm lint and template
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -35,13 +35,14 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
+          # renovate: datasource=github-releases depName=helm/helm
           version: v4.3.3
       - name: Install kubeconform
         env:
           # renovate: datasource=github-releases depName=yannh/kubeconform
           KUBECONFORM_VERSION: v0.8.0
         run: |
-          go install github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}
+          go install "github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Lint
         run: >-
@@ -70,13 +71,17 @@ jobs:
 
   renovate-config-validator:
     name: Validate Renovate config
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          # renovate: datasource=node depName=node
+          node-version: 24.24.0
       - name: Validate renovate.json
-        run: npx --yes --package renovate -- renovate-config-validator renovate.json
+        env:
+          # renovate: datasource=npm depName=renovate
+          RENOVATE_VERSION: 45.44.5
+        run: npx --yes --package "renovate@${RENOVATE_VERSION}" -- renovate-config-validator renovate.json
