@@ -8,8 +8,8 @@ require (
 	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/prometheus/client_golang v1.25.0
 	github.com/testcontainers/testcontainers-go v0.45.0
-	github.com/vjeantet/goldap v0.0.0-20261223141609-cb347a800942
-	github.com/vjeantet/ldapserver v1.3.2
+	github.com/vjeantet/goldap v0.0.0-20261223152243-2d0b8bc97fbf
+	github.com/vjeantet/ldapserver v1.3.3
 	go.uber.org/goleak v1.3.0
 )
 
