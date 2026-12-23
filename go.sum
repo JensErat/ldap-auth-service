@@ -128,10 +128,10 @@ github.com/tklauser/go-sysconf v0.4.0 h1:7H0uAN+7RkwWRaxhYXDLqa5V3LPrJeV8wmD9dRU
 github.com/tklauser/go-sysconf v0.4.0/go.mod h1:8mTNWyog7H+MpKijp4VmKJAd2bbYQ2zuUwkYRbUArPI=
 github.com/tklauser/numcpus v0.12.0 h1:NR85qdvHA9pFse3x3weVZ0r0ST8R6l5RHbZrlRaqob4=
 github.com/tklauser/numcpus v0.12.0/go.mod h1:ABHeXzJnr/qqwguhClkZKT1/8VABcYrsyUiUGobwWJg=
-github.com/vjeantet/goldap v0.0.0-20261205103822-aade2d6f67dc h1:INMROwx5CtlfBZDSJHeLUP0kErwD/j8ZGcpTl2QIy8A=
-github.com/vjeantet/goldap v0.0.0-20261205103822-aade2d6f67dc/go.mod h1:aj1IFnuSzoqIC0eLF+d92jyaS8j+zYMnxL6uj5cIlh0=
-github.com/vjeantet/ldapserver v1.3.1 h1:W04hQ7lOs9sq7FNUm3nRrVxDhmo8TbFR4oLFdJiMyJI=
-github.com/vjeantet/ldapserver v1.3.1/go.mod h1:AGat7MDe8xGvvJhsT6dtEKPX/GZiuTLbBphQ6Q4PEgY=
+github.com/vjeantet/goldap v0.0.0-20261223141609-cb347a800942 h1:S6IX2U07/dUUnM9VSqn/TCxHll1O99gEA59IVdIEAlg=
+github.com/vjeantet/goldap v0.0.0-20261223141609-cb347a800942/go.mod h1:aj1IFnuSzoqIC0eLF+d92jyaS8j+zYMnxL6uj5cIlh0=
+github.com/vjeantet/ldapserver v1.3.2 h1:crw49szKrIJ6gUDjQdWC5XsaiSXe02Bd/x0yXS60ekk=
+github.com/vjeantet/ldapserver v1.3.2/go.mod h1:rVFQtG0fWSWJCREHr2STPcfe7lqUKiMA5IhcUjbKNms=
 github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo0=
 github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
