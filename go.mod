@@ -9,7 +9,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/vjeantet/goldap v0.0.0-20261223152243-2d0b8bc97fbf
-	github.com/vjeantet/ldapserver v1.3.3
+	github.com/vjeantet/ldapserver v1.4.0
 	go.uber.org/goleak v1.3.0
 )
 

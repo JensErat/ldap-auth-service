@@ -130,8 +130,8 @@ github.com/tklauser/numcpus v0.12.0 h1:NR85qdvHA9pFse3x3weVZ0r0ST8R6l5RHbZrlRaqo
 github.com/tklauser/numcpus v0.12.0/go.mod h1:ABHeXzJnr/qqwguhClkZKT1/8VABcYrsyUiUGobwWJg=
 github.com/vjeantet/goldap v0.0.0-20261223152243-2d0b8bc97fbf h1:vurZDq6tt1hsaekq/U/5nl/oyBsraZuujrCxciweusU=
 github.com/vjeantet/goldap v0.0.0-20261223152243-2d0b8bc97fbf/go.mod h1:aj1IFnuSzoqIC0eLF+d92jyaS8j+zYMnxL6uj5cIlh0=
-github.com/vjeantet/ldapserver v1.3.3 h1:2HIwInMrMAeTKCj79iABxEeFa+bHOZc4m8eUU8DmDbk=
-github.com/vjeantet/ldapserver v1.3.3/go.mod h1:cyXq/dY0jCPfyEp8vvBe8hD3ktF+Zx0dPpaHWbPE0+g=
+github.com/vjeantet/ldapserver v1.4.0 h1:wEPgAyQFwVW0DbmPGYvycDue8xEj+YjSueGT18q8eVs=
+github.com/vjeantet/ldapserver v1.4.0/go.mod h1:cyXq/dY0jCPfyEp8vvBe8hD3ktF+Zx0dPpaHWbPE0+g=
 github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo0=
 github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
